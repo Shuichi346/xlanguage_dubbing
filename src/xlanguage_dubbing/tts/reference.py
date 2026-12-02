@@ -43,7 +43,7 @@ from xlanguage_dubbing.utils import (
     resolve_executable,
 )
 
-_IRODORI_CACHE_SCHEMA_VERSION = 1
+_IRODORI_CACHE_SCHEMA_VERSION = 2
 _IRODORI_SAMPLE_RATE = 48000
 _IRODORI_CHANNELS = 1
 _IRODORI_PRECISION = "fp32"
@@ -839,7 +839,14 @@ def _select_irodori_reference_ranges(
         if total >= limit - 1e-6:
             break
 
-    return sorted(selected)
+    clips: list[tuple[float, float]] = []
+    for start, end in sorted(selected):
+        # Keep codec activation memory bounded even for a long uninterrupted turn.
+        while start < end - 1e-6:
+            clip_end = min(start + 10.0, end)
+            clips.append((start, clip_end))
+            start = clip_end
+    return clips
 
 
 def _speaker_cache_key(speaker_id: str) -> str:

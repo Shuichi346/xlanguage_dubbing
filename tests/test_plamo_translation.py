@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -190,6 +191,110 @@ class PlamoTranslationTests(unittest.TestCase):
                 pipeline.process_one_video(video, mock.Mock(), cache)
             self.assertEqual(translate.call_args.args[1][0].detected_lang, "zh-hant")
             self.assertEqual(translate.call_args.kwargs["detected_lang"], "zh-hant")
+
+    def test_japanese_repeats_without_spaces_and_normal_reduplication(self):
+        for text in (
+            "ありますありますあります", "結果はありますありますあります。",
+            "ありがとうございますありがとうございますありがとうございます",
+            "same same same", "同じです。同じです。同じです。",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(plamo.is_translation_glitch(text))
+        for text in (
+            "時々あります。", "はいはいはい", "それぞれの方法を確認します。",
+            "いろいろな方法があります。", "あります。別の場所にもあります。",
+            "The cat and the dog are in the room.", "2020202020", "ああああああああああああ",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(plamo.is_translation_glitch(text))
+
+    def test_invalid_translation_is_error_state_and_retries_only_failed_line(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(plamo, "OUTPUT_LANG", "ja"):
+            root = Path(directory)
+            video = root / "video.mp4"
+            video.touch()
+            path = root / "segments.json"
+            progress = ProgressStore(root / "progress.json", video)
+            sources = [
+                Segment(0, 0, 1, "Hello", detected_lang="en"),
+                Segment(1, 1, 2, "There is a result", detected_lang="en"),
+                Segment(2, 2, 3, "Goodbye", detected_lang="en"),
+            ]
+            client = mock.Mock()
+            client.translate.side_effect = [
+                ("こんにちは。", "stop"), ("ありますありますあります", "stop"), ("さようなら。", "stop"),
+            ]
+            with self.assertRaisesRegex(PipelineError, "翻訳未完了.*2"):
+                plamo.translate_segments_resumable(client, sources, path, progress)
+            self.assertEqual(client.translate.call_count, 3)
+            payload = json.loads(path.read_text())
+            self.assertEqual([row["text_tgt"] for row in payload], ["こんにちは。", "", "さようなら。"])
+            failed = json.loads((path.with_suffix(".records") / "00002.json").read_text())
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["translation"], "")
+            self.assertIn("連続反復", failed["error"])
+            self.assertFalse(progress.data["steps"]["translate_done"])
+            self.assertEqual(progress.data["artifacts"]["translation_failures"][0]["segno"], 2)
+            client.reset_mock()
+            client.translate.side_effect = None
+            client.translate.return_value = ("結果があります。", "stop")
+            result = plamo.translate_segments_resumable(client, sources, path, progress)
+            client.translate.assert_called_once_with("There is a result", source_lang="en", target_lang="ja")
+            self.assertEqual(result[1].text_tgt, "結果があります。")
+            self.assertTrue(progress.data["steps"]["translate_done"])
+            self.assertEqual(progress.data["artifacts"]["translation_failures"], [])
+
+    def test_legacy_failed_part_is_retranslated_but_error_discussion_is_valid(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(plamo, "OUTPUT_LANG", "ja"):
+            root = Path(directory)
+            video = root / "video.mp4"
+            video.touch()
+            path = root / "segments.json"
+            progress = ProgressStore(root / "progress.json", video)
+            sources = [Segment(0, 0, 2, "Hello", detected_lang="en")]
+            for target in ("翻訳エラー", "正しい部分です。 翻訳エラー 次の部分です。", "（繰り返し音声）"):
+                save_segments_json_atomic([replace(sources[0], text_tgt=target)], path)
+                progress.set_artifact("translation_namespace", plamo.translation_namespace())
+                # A preceding successful record must not mask the legacy fixture.
+                record = path.with_suffix(".records") / "00001.json"
+                if record.exists():
+                    record.write_text("{}")
+                client = mock.Mock()
+                client.translate.return_value = ("翻訳エラーについて説明します。", "stop")
+                result = plamo.translate_segments_resumable(client, sources, path, progress)
+                client.translate.assert_called_once()
+                self.assertEqual(result[0].text_tgt, "翻訳エラーについて説明します。")
+
+    def test_exhausted_translation_request_is_persisted_without_speech_placeholder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "video.mp4"
+            video.touch()
+            progress = ProgressStore(root / "progress.json", video)
+            client = mock.Mock()
+            client.translate.side_effect = plamo.PlamoTranslateError("request failed")
+            with self.assertRaisesRegex(PipelineError, "翻訳未完了"):
+                plamo.translate_segments_resumable(
+                    client, [Segment(0, 0, 1, "Hello", detected_lang="en")],
+                    root / "segments.json", progress,
+                )
+            self.assertEqual(progress.data["artifacts"]["translation_failures"], [{"segno": 1, "error": "request failed"}])
+
+    def test_translation_validation_rejects_missing_required_text_before_tts(self):
+        for text in ("", "翻訳エラー", "ありますありますあります"):
+            with self.subTest(text=text), self.assertRaises(PipelineError):
+                plamo.validate_translated_segments([Segment(0, 0, 1, "Hello", text)])
+        plamo.validate_translated_segments([
+            Segment(0, 0, 1, "Hello", "翻訳エラーについて説明します。"),
+            Segment(1, 1, 2, ""),
+        ])
+
+    def test_long_partial_failure_never_returns_marker_text(self):
+        client = mock.Mock()
+        client.translate.side_effect = [("正しい部分です。", "stop"), ("ありますありますあります", "stop")]
+        source = "A" * 2001 + ". A second sentence."
+        with self.assertRaises(plamo.PlamoTranslateError):
+            plamo.translate_segment_safely(client, source, "en", "ja")
 
     def test_release_stops_owned_server(self):
         server = mock.Mock()

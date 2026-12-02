@@ -53,7 +53,7 @@ class PlamoTranslateError(Exception):
     """翻訳エラー。"""
 
 
-# 翻訳失敗時のプレースホルダーテキスト
+# Legacy markers are recognized only when reading old translation checkpoints.
 _TRANSLATION_ERROR_MARKER = "翻訳エラー"
 _REPETITIVE_INPUT_MARKER = "（繰り返し音声）"
 _REPETITIVE_PART_MARKER = "繰り返し音声エラー"
@@ -224,10 +224,26 @@ def _detect_repeated_phrases(text: str) -> bool:
     phrases = re.split(r"[。、！？!?,.\s]+", t)
     phrases = [p.strip() for p in phrases if len(p.strip()) >= 2]
 
-    if len(phrases) < OUTPUT_REPEAT_THRESHOLD:
-        return False
+    if _has_consecutive_repeats(phrases, OUTPUT_REPEAT_THRESHOLD):
+        return True
 
-    return _has_consecutive_repeats(phrases, OUTPUT_REPEAT_THRESHOLD)
+    # Japanese has no word separators. Require three or more copies of a
+    # multi-character unit so normal reduplication (e.g. 時々 or はいはい) survives.
+    threshold = max(3, OUTPUT_REPEAT_THRESHOLD)
+    pattern = (
+        r"([\u3040-\u30ff\u3400-\u9fff]{3,256}?)"
+        + r"\1{" + str(threshold - 1) + r",}"
+    )
+    for match in re.finditer(pattern, t):
+        unit = match.group(1)
+        # A repeated single character or two-character word can also match as
+        # an artificial longer unit; require its shortest period to be >= 3.
+        if not any(
+            len(unit) % size == 0 and unit == unit[:size] * (len(unit) // size)
+            for size in (1, 2)
+        ):
+            return True
+    return False
 
 
 def is_translation_glitch(text: str) -> bool:
@@ -238,11 +254,39 @@ def is_translation_glitch(text: str) -> bool:
 def _is_translation_error_placeholder(text: str) -> bool:
     """テキストが翻訳エラーのプレースホルダーかどうかを判定する。"""
     t = (text or "").strip()
-    return t in (
+    markers = (
         _TRANSLATION_ERROR_MARKER,
         _REPETITIVE_INPUT_MARKER,
         _REPETITIVE_PART_MARKER,
     )
+    # Long legacy translations joined failed subparts with spaces. Match those
+    # standalone tokens without rejecting sentences discussing translation errors.
+    return any(re.search(r"(?<!\S)" + re.escape(marker) + r"(?!\S)", t) for marker in markers)
+
+
+def _translation_problem(source: str, target: str) -> str:
+    """Describe an unresolved translation without putting errors in speech text."""
+    if not source.strip():
+        return ""
+    if not target.strip():
+        return "翻訳結果が空です。"
+    if _is_translation_error_placeholder(target):
+        return "翻訳結果に以前のエラープレースホルダーがあります。"
+    if is_translation_glitch(target):
+        return "翻訳結果に異常な連続反復があります。"
+    return ""
+
+
+def validate_translated_segments(segments: list[Segment]) -> None:
+    """Reject unresolved required lines before reference preparation or TTS."""
+    unresolved = [
+        str(index) for index, seg in enumerate(segments, start=1)
+        if _translation_problem(seg.text_src, seg.text_tgt)
+    ]
+    if unresolved:
+        raise PipelineError(
+            f"翻訳未完了の区間があります: {', '.join(unresolved)}。再実行すると再翻訳します。"
+        )
 
 
 def _is_repetitive_input(text: str) -> bool:
@@ -363,16 +407,16 @@ def translate_segment_safely(
         return ""
 
     if _is_repetitive_input(t):
-        print_step("    繰り返し入力を検出 → スキップ")
-        return _REPETITIVE_INPUT_MARKER
+        raise PlamoTranslateError("入力に異常な連続反復があります。")
 
     if len(t) <= 2000:
         out, _ = client.translate(
             t, source_lang=source_lang, target_lang=target_lang
         )
         tgt = out.strip()
-        if is_translation_glitch(tgt):
-            return _TRANSLATION_ERROR_MARKER
+        problem = _translation_problem(t, tgt)
+        if problem:
+            raise PlamoTranslateError(problem)
         return tgt
 
     parts = re.split(r"(?<=[\.\!\?])\s+", t)
@@ -382,20 +426,20 @@ def translate_segment_safely(
         if not p:
             continue
         if _is_repetitive_input(p):
-            outs.append(_REPETITIVE_PART_MARKER)
-            continue
+            raise PlamoTranslateError("入力の一部に異常な連続反復があります。")
         out, _ = client.translate(
             p, source_lang=source_lang, target_lang=target_lang
         )
         tgt = out.strip()
-        if is_translation_glitch(tgt):
-            outs.append(_TRANSLATION_ERROR_MARKER)
-        else:
-            outs.append(tgt)
+        problem = _translation_problem(p, tgt)
+        if problem:
+            raise PlamoTranslateError(problem)
+        outs.append(tgt)
 
     joined = " ".join([o for o in outs if o])
-    if is_translation_glitch(joined):
-        return _TRANSLATION_ERROR_MARKER
+    problem = _translation_problem(t, joined)
+    if problem:
+        raise PlamoTranslateError(problem)
     return joined
 
 
@@ -439,7 +483,9 @@ def translate_segments_resumable(
             record = load_json_if_exists(record_dir / f"{segno:05d}.json")
             if isinstance(record, dict) and record.get("source") == asdict(_new_segment_src_only(source)):
                 text = record.get("translation")
-                if isinstance(text, str):
+                if record.get("status") == "failed":
+                    segments[segno - 1] = _new_segment_src_only(source)
+                elif isinstance(text, str):
                     segments[segno - 1] = replace(source, text_tgt=text)
 
     # Publish cleared source records before marking this checkpoint as PLaMo-owned.
@@ -449,18 +495,14 @@ def translate_segments_resumable(
     progress.set_step("translate_done", False)
     progress.save()
     total = len(segments)
+    failures: list[dict[str, str | int]] = []
+    progress.set_artifact("translation_failures", failures)
 
     for segno, seg in enumerate(segments, start=1):
         text_tgt = (seg.text_tgt or "").strip()
 
-        # 翻訳済みかつ正常な結果はスキップする。
-        # ただし「翻訳エラー」プレースホルダーの場合は再翻訳を試みる。
-        if text_tgt and not _is_translation_error_placeholder(text_tgt):
-            if is_translation_glitch(text_tgt):
-                # glitch 検出されたが定型プレースホルダーではない → 再翻訳対象
-                pass
-            else:
-                continue
+        if not _translation_problem(seg.text_src, text_tgt):
+            continue
 
         # セグメント単位の元言語を決定する
         seg_source_lang = (
@@ -476,18 +518,30 @@ def translate_segments_resumable(
             f"[{seg_source_lang}→{target_lang}] "
             f"'{seg.text_src[:60]}'{retry_label}"
         )
-        tgt = translate_segment_safely(
-            client, seg.text_src, seg_source_lang, target_lang
-        )
+        try:
+            tgt = translate_segment_safely(
+                client, seg.text_src, seg_source_lang, target_lang
+            )
+        except PlamoTranslateError as exc:
+            tgt = ""
+            error = str(exc)
+            failures.append({"segno": segno, "error": error})
+            record = {"status": "failed", "error": error}
+            print_step(f"    翻訳未完了: {error}")
+        else:
+            record = {"status": "complete"}
         segments[segno - 1] = replace(seg, text_tgt=tgt)
         atomic_write_json(record_dir / f"{segno:05d}.json", {
-            "source": asdict(_new_segment_src_only(seg)), "translation": tgt,
+            "source": asdict(_new_segment_src_only(seg)), "translation": tgt, **record,
         })
+        progress.set_artifact("translation_failures", failures)
         progress.set_step("translate_done", False)
         progress.set_artifact("segments_translated_json", str(seg_json_path))
         progress.save()
 
-    progress.set_step("translate_done", True)
     save_segments_json_atomic(segments, seg_json_path)
+    progress.save()
+    validate_translated_segments(segments)
+    progress.set_step("translate_done", True)
     progress.save()
     return segments

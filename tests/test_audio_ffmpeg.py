@@ -17,6 +17,7 @@ from xlanguage_dubbing.audio.ffmpeg import (
     encode_original_audio_chunk_flac,
     encode_video_chunk_ts,
     ffprobe_duration_sec,
+    ffprobe_video_end_sec,
     mux_retimed_video_with_tracks,
     remux_ts_to_mp4,
     validate_audio_file,
@@ -85,6 +86,26 @@ class AtomicPublicationTests(unittest.TestCase):
                 _run_atomic_audio(["ffmpeg", str(output)], output, 100)
             self.assertFalse(output.exists())
             self.assertFalse(list(output.parent.glob(".audio-*")))
+
+
+class VideoEndpointTests(unittest.TestCase):
+    def test_missing_packet_duration_includes_the_final_frame(self):
+        metadata = {"streams": [{}], "format": {"start_time": "5"}}
+        packets = {
+            "packets": [
+                {"pts_time": "N/A"},
+                {"pts_time": "5.0", "duration_time": "0.033333"},
+                {"pts_time": "5.966667", "duration_time": "N/A"},
+            ],
+            "format": {"start_time": "5"},
+        }
+        with (
+            mock.patch("xlanguage_dubbing.audio.ffmpeg.run_cmd", side_effect=[
+                mock.Mock(stdout=json.dumps(metadata)), mock.Mock(stdout=json.dumps(packets)),
+            ]),
+            mock.patch("xlanguage_dubbing.audio.ffmpeg.ffprobe_video_frame_rate", return_value=30),
+        ):
+            self.assertAlmostEqual(ffprobe_video_end_sec(Path("input.mkv")), 1, places=5)
 
 
 class NativeTimelineTests(unittest.TestCase):
@@ -182,6 +203,53 @@ class NativeTimelineTests(unittest.TestCase):
         self.assertTrue(validate_media_file(
             video, require_video=True, expected_duration=0.5, duration_tolerance=1 / 30,
         ))
+
+    def test_audio_only_tail_holds_last_video_frame(self):
+        source = self.root / "short-video.mp4"
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=size=160x90:rate=30:duration=1", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3", "-c:v", "libx264",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", str(source),
+        ], check=True, capture_output=True, timeout=30)
+        self.assertAlmostEqual(ffprobe_video_end_sec(source), 1)
+        self.assertGreater(ffprobe_duration_sec(source), 2.9)
+        reference = subprocess.run([
+            "ffmpeg", "-v", "error", "-i", str(source), "-an", "-vf",
+            r"select=eq(n\,29),scale=-2:96,format=gray", "-frames:v", "1",
+            "-f", "rawvideo", "-",
+        ], check=True, capture_output=True, timeout=30).stdout
+        expected = np.frombuffer(reference, dtype=np.uint8).astype(float)
+        with (
+            mock.patch("xlanguage_dubbing.audio.ffmpeg.OUTPUT_SIZE", 96),
+            mock.patch(
+                "xlanguage_dubbing.audio.ffmpeg.ffprobe_video_end_sec",
+                side_effect=AssertionError("A shared endpoint must not be probed again"),
+            ),
+        ):
+            for index, (start, end) in enumerate(((0.5, 2), (1, 2), (2, 3), (3, 3))):
+                with self.subTest(start=start, end=end):
+                    output = self.root / f"audio-tail-{index}.ts"
+                    encode_video_chunk_ts(
+                        source, output, start=start, end=end, speed=1,
+                        target_frames=30, frame_rate=30, video_end_sec=1,
+                    )
+                    self.assertTrue(validate_media_file(
+                        output, require_video=True, expected_duration=1,
+                        duration_tolerance=1 / 30,
+                    ))
+                    frames = subprocess.run([
+                        "ffmpeg", "-v", "error", "-i", str(output), "-map", "0:v:0",
+                        "-vf", "format=gray", "-f", "rawvideo", "-",
+                    ], check=True, capture_output=True, timeout=30)
+                    pixels = np.frombuffer(frames.stdout, dtype=np.uint8).reshape(-1, len(expected))
+                    self.assertEqual(len(pixels), 30)
+                    if start >= 1:
+                        # Lossy H.264 may reconstruct the first I frame slightly
+                        # differently; every frame must still depict the source's
+                        # actual final picture rather than black or earlier video.
+                        errors = np.abs(pixels.astype(float) - expected).mean(axis=1)
+                        self.assertLess(float(errors.max()), 4)
 
 
 class ConcatAudioTests(unittest.TestCase):

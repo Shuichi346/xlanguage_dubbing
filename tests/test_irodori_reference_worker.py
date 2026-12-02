@@ -130,6 +130,30 @@ class IrodoriReferenceWorkerTests(unittest.TestCase):
             self.assertTrue(all(path.is_file() for path in output_paths.values()))
             self.assertEqual(list(root.glob(".*.tmp.*")), [])
 
+    def test_long_clip_is_encoded_in_bounded_pieces_in_order(self) -> None:
+        codec = _FakeCodec()
+        package = types.ModuleType("irodori_tts")
+        module = types.ModuleType("irodori_tts.codec")
+        module.__dict__["DACVAECodec"] = types.SimpleNamespace(load=lambda **_: codec)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "latent.pt"
+            manifest = {
+                "codec": {"repo_id": "codec", "device": "cpu", "precision": "fp32",
+                          "deterministic_encode": True, "normalize_db": -16.0,
+                          "sample_rate": 48000, "latent_dim": 32, "max_seconds": 120},
+                "speakers": [{"speaker_id": "A", "clips": ["long.wav"],
+                              "output_path": str(output)}],
+            }
+            with mock.patch.dict(sys.modules, {"irodori_tts": package,
+                                               "irodori_tts.codec": module}), mock.patch.object(
+                worker, "_load_audio", return_value=(torch.zeros(1, 48000 * 25), 48000)
+            ):
+                worker.build_reference_latents(manifest)
+            self.assertEqual([c["shape"][-1] for c in codec.encode_calls],
+                             [480000, 480000, 240000])
+            latent = torch.load(output, weights_only=True)
+            self.assertTrue(torch.equal(latent[:, 0], torch.tensor([1., 1., 2., 2., 3., 3.])))
+
     def test_atomic_save_preserves_existing_cache_when_write_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_path = Path(temporary_directory) / "speaker.pt"

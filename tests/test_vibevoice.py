@@ -196,7 +196,7 @@ class VibeVoiceTranscriptTests(unittest.TestCase):
 
 
 class VibeVoiceServerTests(unittest.TestCase):
-    def test_explicit_runtime_override_bypasses_isolated_project_build(self) -> None:
+    def test_explicit_runtime_override_selects_requested_binary(self) -> None:
         with (
             mock.patch.object(vibe, "VIBEVOICE_SERVER_BIN", "/opt/homebrew/bin/llama-server"),
             mock.patch.object(vibe, "resolve_executable", return_value="/opt/homebrew/bin/llama-server") as resolve,
@@ -206,19 +206,23 @@ class VibeVoiceServerTests(unittest.TestCase):
             resolve.assert_called_once_with("/opt/homebrew/bin/llama-server")
             is_file.assert_not_called()
 
-    def test_blank_runtime_uses_isolated_project_build_before_path_lookup(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            binary = root / "models/llama.cpp-vibevoice/build/bin/llama-server"
-            binary.parent.mkdir(parents=True)
-            binary.touch()
+    def test_blank_runtime_resolves_installed_server(self) -> None:
+        with (
+            mock.patch.object(vibe, "VIBEVOICE_SERVER_BIN", ""),
+            mock.patch.object(vibe, "resolve_executable", return_value="/opt/homebrew/bin/llama-server") as resolve,
+        ):
+            self.assertEqual(vibe._resolve_server(), "/opt/homebrew/bin/llama-server")
+            resolve.assert_called_once_with("llama-server")
+
+    def test_missing_runtime_reports_install_or_override_remedy(self) -> None:
+        for binary in ("", "/missing/server"):
             with (
-                mock.patch.object(vibe, "VIBEVOICE_SERVER_BIN", ""),
-                mock.patch.object(vibe, "_PROJECT_ROOT", root),
-                mock.patch.object(vibe, "resolve_executable") as resolve,
+                self.subTest(binary=binary),
+                mock.patch.object(vibe, "VIBEVOICE_SERVER_BIN", binary),
+                mock.patch.object(vibe, "resolve_executable", side_effect=PipelineError("missing")),
+                self.assertRaisesRegex(PipelineError, "brew install llama.cpp.*VIBEVOICE_SERVER_BIN"),
             ):
-                self.assertEqual(vibe._resolve_server(), str(binary))
-                resolve.assert_not_called()
+                vibe._resolve_server()
 
     def test_model_and_projector_download_from_one_official_immutable_revision(self) -> None:
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=["model.gguf", "projector.gguf"]) as download:
@@ -266,7 +270,7 @@ class VibeVoiceServerTests(unittest.TestCase):
 
     def test_failed_startup_closes_log_without_touching_other_processes(self) -> None:
         _, popen, process = self._server_context(dead=True)
-        with self.assertRaisesRegex(PipelineError, "setup_vibevoice.sh"):
+        with self.assertRaisesRegex(PipelineError, "brew upgrade llama.cpp"):
             vibe._VibeVoiceServer()
         self.assertTrue(popen.call_args.kwargs["stdout"].closed)
         process.terminate.assert_not_called()

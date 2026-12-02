@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-02
+
+### Fixed
+
+- Stored translation failures separately from speech text, preserved successful translations on retry, and blocked TTS/completed publication while any required translation remained unresolved.
+- Detected unspaced Japanese phrase loops while retaining ordinary short reduplication.
+- Preserved the maximum endpoint in all three segment merge paths and used the complete merged duration for eligibility checks.
+- Held the final decoded video frame when source audio outlasted its video stream, retaining FFmpeg 9 and cumulative frame budgets.
+- Routed Demucs resumption through validated stem reuse and regeneration.
+
+### Changed
+
+- Separated synthesis cache identities from output resolution and final gains; resolution changes selected a new video render and gain changes reused synthesis and retimed tracks while final names remained isolated.
+- Split original-voice Irodori references into clips of at most ten seconds, encoded each separately and concatenated ordered latents within the 120-second cap, without changing the pinned server/inference runtime.
+- Updated Hugging Face Hub to 2.5.0 and ty to 1.0.0, refreshed the local lock, and pinned Transformers at 5.23.0 pending CPU/MPS model compatibility checks.
+- Switched the active VibeVoice runtime to Homebrew llama-server 1.1.0 after fresh Q8/projector ASR and reference transcription succeeded; preserved existing models/caches.
+- Versioned analysis and completion identities to avoid trusting earlier shortened segment timelines or outputs published with unresolved translations.
+
+### Removed
+
+- Removed the unused project-local VibeVoice llama.cpp source/build (about 382 MB), its setup script, and legacy runtime selection; blank settings now use the installed PATH/Homebrew server.
+
 ## 2026-11-21
 
 ### Fixed

@@ -92,10 +92,10 @@
 - Homebrew パッケージ：
 
 ```bash
-brew install ffmpeg cmake uv llama.cpp
+brew install ffmpeg uv llama.cpp
 ```
 
-- PLaMoの `plamo3` トークナイザーに対応する新しい `llama-server`。既存のHomebrew版が古い場合は `brew upgrade llama.cpp` で更新してください。
+- VibeVoice Q8の音声入力とPLaMoの `plamo3` トークナイザーに対応するネイティブ `llama-server`。Homebrew 1.1.0でVibeVoiceの本編・参照音声の文字起こしを確認しています。既存のHomebrew版が古い場合は `brew upgrade llama.cpp` で更新してください。
 - 初回の依存関係およびモデルダウンロードのためのインターネット接続。
 - pyannote ダイアライゼーションを使う whisper モードおよびゲート付きまたは認証が必要なモデルのダウンロードには、`HF_AUTH_TOKEN` に Hugging Face トークンが必要です。
 
@@ -115,9 +115,10 @@ cp .env.example .env
 
 実行前に `.env` を編集してください。最低限、`VIDEO_FOLDER`・`INPUT_LANG`・`OUTPUT_LANG`・`ASR_ENGINE`・`TTS_ENGINE`、および選択したエンジンに必要なモデル／トークン設定を行ってください。
 
-whisper.cpp ASR を使う場合は、オプションのセットアップスクリプトを実行してください：
+whisper.cpp ASR を使う場合は、CMakeをインストールしてからオプションのセットアップスクリプトを実行してください：
 
 ```bash
+brew install cmake
 chmod +x scripts/setup_whisper.sh
 ./scripts/setup_whisper.sh
 ```
@@ -192,7 +193,7 @@ Irodori のデフォルトの待受先は `127.0.0.1` です。パイプライ�
 | `WHISPER_LANG` | whisper.cpp の言語引数；通常は `INPUT_LANG` または `auto` に従います。 |
 | `VAD_MODEL` | whisper.cpp VAD モデル名。 |
 | `WHISPER_CPP_DIR` | ローカルの whisper.cpp チェックアウトパス。 |
-| `VIBEVOICE_SERVER_BIN` | 対応版 `llama-server` のパス。空欄は一時的なプロジェクト内ビルドを優先。`llama-server` と指定すると PATH／Homebrew 版を選択。 |
+| `VIBEVOICE_SERVER_BIN` | 対応版 `llama-server` の名前またはパス。空欄では PATH／Homebrew の実行ファイルを使用。 |
 | `VIBEVOICE_N_CTX` | コンテキスト長。既定 `65536`。生成上限と入力トークンを収める必要があります。 |
 | `VIBEVOICE_N_GPU_LAYERS` | GPU 層数。既定 `-1` は Metal。`0` は音声プロジェクターを含む CPU 実行。 |
 | `VIBEVOICE_MAX_TOKENS` | VibeVoice の最大生成トークン数。 |
@@ -258,13 +259,9 @@ Irodori のデフォルトの待受先は `127.0.0.1` です。パイプライ�
 
 VibeVoice は公式の [`VibeVoice-ASR-Q8_0.gguf` と `mmproj-VibeVoice-ASR-Q8_0.gguf`](https://huggingface.co/ggml-org/VibeVoice-ASR-GGUF/tree/main)（合計約8.94 GB）を、プロジェクト直下の `models/VibeVoice-ASR-GGUF/` に自動取得します。音声プロジェクターも必須です。両方を同じ固定リビジョンで使用します。旧 `VIBEVOICE_MODEL` 環境設定と MLX 専用のチャンク／メモリ設定は廃止しました。旧 MLX の作業フォルダーは保存され、新しい設定では再利用しません。
 
-現在インストールされている Homebrew の `llama.cpp` 1.0.0 は [VibeVoice 対応](https://github.com/ggml-org/llama.cpp/pull/32329)より前の版です。Homebrew が対応するまで、次の一時的な専用ビルドを使用します。
+Homebrew `llama.cpp` 1.1.0（build 12774、commit `171527522`）で、新しい音声の Q8／プロジェクター文字起こしと参照音声の推論を Apple Silicon 上で確認しました。`VIBEVOICE_SERVER_BIN` が空欄でもインストール済みのサーバーを使用します。実行先を固定する場合は `/opt/homebrew/bin/llama-server` などの絶対パスを指定してください。PLaMo の実行先設定は独立しています。
 
-```bash
-bash scripts/setup_vibevoice.sh
-```
-
-公式コミット `fc504f91d8cfdfcd9b0fedcf14600fd2b0e63420` を `models/llama.cpp-vibevoice/` に固定し、Homebrew や PLaMo の実行環境は変更しません。`VIBEVOICE_SERVER_BIN` が空欄の場合はこのビルドを優先します。将来の Homebrew 版で Q8 の文字起こしと参照音声処理が実際に通ることを確認したら、`.env` に `VIBEVOICE_SERVER_BIN=llama-server` を指定して切り替えます。AI エージェント向けの移行条件は `AGENTS.md` に記載しています。
+実行ファイルは PATH／Homebrew から探索します。プロジェクト内でのソースビルドやVibeVoice専用セットアップスクリプトは不要です。今後の実行先変更時も、新しい音声の本編・参照文字起こしを確認してください。
 
 音声全体と実際の長さを `/v1/chat/completions` に渡します。24 kHz への変換と音声エンコーダーのチャンク処理はネイティブ側で行い、話者 ID を途中でリセットしません。時刻・話者 ID を検証し、トークン上限などで途切れた結果は完了扱いにしません。認証付きローカル専用サーバーは、本編 ASR 後・参照音声処理後・失敗時に終了し、翻訳や TTS の前にメモリを解放します。
 
@@ -357,13 +354,21 @@ NeMoでは基点の下に `nemo-speech/` を追加します。その下、また
 
 この作業ディレクトリに `progress.json`・`segments_src.json`・`segments_translated.json`・`subtitles_src.srt`・`speaker_refs/` を保存します。NeMoの検証済みCLI出力 `nemo_speech.json` もここに保存します。翻訳は元セグメントに紐付く途中結果を `segments_translated.records/` に1件ずつアトミックに保存し、完了時に集約JSONを書き出します。
 
-全TTSエンジンの元音声クローン・ボイスデザインで、`render/<指紋>/` の下に `seg_audio/`・発話別の `tts_records/`・集約した `tts_meta.json` を保存します。指紋には翻訳文・時刻・有効な生成設定と、使用する参照音声／潜在の内容や参照テキストを含めます。Irodoriの設定指紋にはサーバーの `uv.lock` ハッシュも含まれます。リタイム結果はその下の `retime/<パーツとフレーム周期の指紋>/` に分けるため、合計時間が同じでも個々の発話時間が変われば古い結合動画を再利用しません。
+全TTSエンジンの元音声クローン・ボイスデザインで、`render/<指紋>/` の下に `seg_audio/`・発話別の `tts_records/`・集約した `tts_meta.json` を保存します。指紋には翻訳文・時刻・有効な生成設定と、使用する参照音声／潜在の内容や参照テキストを含めます。Irodoriの設定指紋にはサーバーの `uv.lock` ハッシュも含まれます。リタイム結果はその下の `retime/<パーツ・フレーム周期・出力高さの指紋>/` に分けるため、合計時間が同じでも個々の発話時間や出力高さが変われば別の映像を生成します。
 
 翻訳識別子はモデル・プロンプト形式・入力言語設定・出力言語・コンテキスト長・繰り返しペナルティから決まります。旧翻訳モデルの途中結果・完成動画は再利用せず、新しい作業ディレクトリでASRから実行します。翻訳設定を変更すると別の保存先と出力名になります。再開時には翻訳キャッシュの元文・時刻・話者・言語も照合します。
 
-再開時はファイルの存在だけでなく、入力とキャッシュの識別情報を検証します。完成MP4をスキップするには、一致する完了マニフェストが必要です。`example.mp4` の場合は `example.complete.json` です。入力・有効な設定・出力ファイルの署名と、保持されている参照を照合します。`KEEP_TEMP=false` で意図的に一時ファイルを削除した後も、完成動画のスキップに対応します。フォルダースキャンでは生成済み出力を次の吹き替え対象から除外します。
+再開時はファイルの存在だけでなく、入力とキャッシュの識別情報を検証します。Demucsの分離処理を再開する際も両ステムを検証し、不正なステムは再生成します。完成MP4をスキップするには、一致する完了マニフェストが必要です。`example.mp4` の場合は `example.complete.json` です。入力・有効な設定・出力ファイルの署名と、保持されている参照を照合します。`KEEP_TEMP=false` で意図的に一時ファイルを削除した後も、完成動画のスキップに対応します。フォルダースキャンでは生成済み出力を次の吹き替え対象から除外します。
 
-メディアは一時保存先で検証してからアトミックに公開します。必須のTTS音声が未生成・失敗・破損した場合は完成動画を公開せず、成功済みの他の発話を保持して再試行できます。以前の結果を残して最初からやり直すには、該当する作業ディレクトリ・最終動画・完了マニフェストを入力と作業領域の外へ移してから再実行してください。最終動画とマニフェストだけを移す場合は、検証済みの音声・リタイム結果を再利用して最終合成をやり直します。
+元音声が映像ストリームより長い場合は、残りのタイムラインで最後の有効な映像フレームを保持します。メディアは一時保存先で検証してからアトミックに公開します。必須のTTS音声が未生成・失敗・破損した場合は完成動画を公開せず、成功済みの他の発話を保持して再試行できます。以前の結果を残して最初からやり直すには、該当する作業ディレクトリ・最終動画・完了マニフェストを入力と作業領域の外へ移してから再実行してください。最終動画とマニフェストだけを移す場合は、検証済みの音声・リタイム結果を再利用して最終合成をやり直します。
+
+### キャッシュと失敗時の再開
+
+翻訳失敗は翻訳本文と別に保存し、未解決区間があれば TTS と完成動画の公開を停止します。再実行時は正常な翻訳を保持して未解決区間を再試行します。元声の Irodori 参照も最大10秒ずつ個別にエンコードし、合計120秒以内で順番に潜在を連結します。
+
+最終音量だけの変更では合成音声とリタイム済み素材を再利用します。`OUTPUT_SIZE` の変更では合成音声を再利用して映像を再生成し、最終出力名は引き続き有効な生成設定・解像度・音量ごとに分かれます。結合と翻訳完了判定の修正に伴い識別子を更新したため、更新後の初回は古い解析結果や完成判定を再利用しません。既存ファイルは保持します。
+
+Hugging Face Hub は2.5.0以上、開発用のtyは1.0.0以上2未満が必要です。Transformers は新しい版での CPU／MPS 実モデル互換性を確認するまで5.23.0に固定します。
 
 ## トラブルシューティング
 

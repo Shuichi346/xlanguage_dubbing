@@ -88,7 +88,8 @@ def chunk_segments_for_spacy(
 
         gap = max(0.0, s.start - buf.end)
         new_text = (buf.text_src + " " + text).strip()
-        new_dur = max(0.0, s.end - buf.start)
+        new_end = max(buf.end, s.end)
+        new_dur = max(0.0, new_end - buf.start)
 
         can_merge = (
             gap <= max_gap_sec
@@ -99,7 +100,7 @@ def chunk_segments_for_spacy(
 
         if can_merge:
             buf = Segment(
-                idx=buf.idx, start=buf.start, end=s.end,
+                idx=buf.idx, start=buf.start, end=new_end,
                 text_src=new_text, speaker_id=buf.speaker_id,
                 detected_lang=buf.detected_lang or s.detected_lang,
             )

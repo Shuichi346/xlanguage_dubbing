@@ -43,17 +43,14 @@ _SERVER: _VibeVoiceServer | None = None
 
 
 def _resolve_server() -> str:
-    """Prefer the isolated official build without changing PLaMo's runtime."""
-    if VIBEVOICE_SERVER_BIN:
-        return resolve_executable(str(Path(VIBEVOICE_SERVER_BIN).expanduser()))
-    local = _PROJECT_ROOT / "models/llama.cpp-vibevoice/build/bin/llama-server"
-    if local.is_file():
-        return str(local)
+    """Resolve the installed native server without changing PLaMo's runtime."""
+    binary = str(Path(VIBEVOICE_SERVER_BIN).expanduser()) if VIBEVOICE_SERVER_BIN else "llama-server"
     try:
-        return resolve_executable("llama-server")
+        return resolve_executable(binary)
     except PipelineError as exc:
         raise PipelineError(
-            "VibeVoice 対応 llama-server が必要です。bash scripts/setup_vibevoice.sh を実行してください。"
+            "VibeVoice 対応 llama-server が見つかりません。"
+            "brew install llama.cpp を実行するか、VIBEVOICE_SERVER_BIN を確認してください。"
         ) from exc
 
 
@@ -110,7 +107,7 @@ class _VibeVoiceServer:
                 if self.process.poll() is not None:
                     raise PipelineError(
                         "VibeVoice llama-server の起動に失敗しました。\n"
-                        "対応版を準備: bash scripts/setup_vibevoice.sh\n" + self._log_tail()
+                        "Homebrew 版の更新: brew upgrade llama.cpp\n" + self._log_tail()
                     )
                 try:
                     self.request("/health", timeout=2)

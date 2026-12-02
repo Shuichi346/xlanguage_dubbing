@@ -88,6 +88,75 @@ def ffprobe_video_frame_rate(media_path: Path) -> float:
     raise PipelineError(f"動画フレームレートを取得できません: {media_path}")
 
 
+def ffprobe_video_end_sec(media_path: Path) -> float:
+    """Return the video endpoint relative to the input's seek origin."""
+    result = run_cmd([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=start_time,duration:format=start_time", "-of", "json",
+        str(media_path),
+    ])
+    info = json.loads(result.stdout)
+    try:
+        stream = info["streams"][0]
+        origin = float(info.get("format", {}).get("start_time", 0))
+        end = float(stream.get("start_time", origin)) + float(stream["duration"]) - origin
+        if math.isfinite(end) and end > 0:
+            return end
+    except (IndexError, KeyError, TypeError, ValueError):
+        pass
+    # Some containers omit stream duration. Container duration can include a
+    # longer audio track, so derive the video endpoint from its packets instead.
+    result = run_cmd([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+        "-show_entries", "packet=pts_time,duration_time:format=start_time", "-of", "json",
+        str(media_path),
+    ])
+    info = json.loads(result.stdout)
+    origin = float(info.get("format", {}).get("start_time", 0))
+    ends = []
+    frame_duration = None
+    for packet in info.get("packets", []):
+        try:
+            timestamp = float(packet["pts_time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not math.isfinite(timestamp):
+            continue
+        try:
+            duration = float(packet.get("duration_time", 0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        if not math.isfinite(duration) or duration <= 0:
+            if frame_duration is None:
+                frame_duration = 1.0 / ffprobe_video_frame_rate(media_path)
+            duration = frame_duration
+        ends.append(timestamp + duration - origin)
+    if ends and math.isfinite(max(ends)) and max(ends) > 0:
+        return max(ends)
+    raise PipelineError(f"映像ストリームの終了位置を取得できません: {media_path}")
+
+
+def _last_video_frame_sec(media_path: Path, video_end: float) -> float:
+    """Decode the tail to locate the last real frame, including VFR inputs."""
+    result = run_cmd([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-read_intervals", f"{max(0.0, video_end - 1):.9f}%", "-show_frames",
+        "-show_entries", "frame=best_effort_timestamp_time:format=start_time", "-of", "json",
+        str(media_path),
+    ])
+    info = json.loads(result.stdout)
+    origin = float(info.get("format", {}).get("start_time", 0))
+    times = [
+        float(frame["best_effort_timestamp_time"]) - origin
+        for frame in info.get("frames", []) if "best_effort_timestamp_time" in frame
+    ]
+    if not times or not math.isfinite(max(times)):
+        raise PipelineError(f"映像の最終フレームを取得できません: {media_path}")
+    # ffprobe prints decimal timestamps; avoid seeking past the frame because
+    # its printed timestamp rounded up by a fraction of a microsecond.
+    return max(0.0, max(times) - 1e-6)
+
+
 def validate_audio_file(
     path: Path, *, expected_samples: int | None = None,
     sample_rate: int = TTS_SAMPLE_RATE, channels: int = TTS_CHANNELS,
@@ -273,8 +342,9 @@ def _safe_trim_range(start: float, end: float) -> tuple[float, float]:
 def encode_video_chunk_ts(
     video_in: Path, out_ts: Path, *, start: float, end: float, speed: float,
     target_frames: int | None = None, frame_rate: float | None = None,
+    video_end_sec: float | None = None,
 ) -> None:
-    """Render an exact frame budget; callers share cumulative frame boundaries."""
+    """Render exact frames, accepting a shared endpoint to avoid per-chunk probes."""
     which_or_raise("ffmpeg")
     rate = frame_rate if frame_rate is not None else ffprobe_video_frame_rate(video_in)
     if not math.isfinite(rate) or rate <= 0:
@@ -286,9 +356,15 @@ def encode_video_chunk_ts(
         raise PipelineError("映像チャンクは1フレーム以上必要です。")
     cadence = str(Fraction(rate).limit_denominator(1000000))
     seek = max(0.0, float(start))
-    if duration < 1.0 / rate:
-        # End-of-media simultaneous turns hold the last available boundary frame.
-        seek = min(seek, max(0.0, ffprobe_duration_sec(video_in) - 1.0 / rate))
+    video_end = video_end_sec if video_end_sec is not None else ffprobe_video_end_sec(video_in)
+    if not math.isfinite(video_end) or video_end <= 0:
+        raise PipelineError("映像の終了位置は正の有限値が必要です。")
+    if seek >= max(0.0, video_end - 1.0 / rate):
+        # Audio can outlast video. Seed padding with an actual final video frame,
+        # rather than seeking into the audio-only tail and producing no frames.
+        seek = _last_video_frame_sec(video_in, video_end)
+        source_filter = "trim=end_frame=1,setpts=PTS-STARTPTS"
+    elif duration < 1.0 / rate:
         source_filter = "trim=end_frame=1,setpts=PTS-STARTPTS"
     else:
         source_filter = f"trim=end={duration:.9f},setpts=(PTS-STARTPTS)/{spd:.12f}"

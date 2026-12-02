@@ -146,24 +146,27 @@ def build_reference_latents(manifest: dict[str, Any]) -> None:
                     f"Reference clip must be {expected_sample_rate} Hz: "
                     f"{clip_path} ({sample_rate} Hz)"
                 )
-            piece = codec.encode_waveform(
-                waveform.unsqueeze(0),
-                sample_rate=sample_rate,
-                normalize_db=float(codec_settings["normalize_db"]),
-                ensure_max=True,
-            )[0].cpu().to(dtype=torch.float32).contiguous()
-            if piece.ndim != 2 or piece.shape[0] == 0:
-                raise ValueError(
-                    f"Reference clip produced an invalid latent: {clip_path} "
-                    f"shape={tuple(piece.shape)}"
-                )
-            if int(piece.shape[1]) != expected_latent_dim:
-                raise ValueError(
-                    f"Unexpected latent dimension for {clip_path}: "
-                    f"{piece.shape[1]} (expected {expected_latent_dim})"
-                )
-            pieces.append(piece)
-            current_steps += int(piece.shape[0])
+            for clip in waveform.split(expected_sample_rate * 10, dim=-1):
+                piece = codec.encode_waveform(
+                    clip.unsqueeze(0),
+                    sample_rate=sample_rate,
+                    normalize_db=float(codec_settings["normalize_db"]),
+                    ensure_max=True,
+                )[0].cpu().to(dtype=torch.float32).contiguous()
+                if piece.ndim != 2 or piece.shape[0] == 0:
+                    raise ValueError(
+                        f"Reference clip produced an invalid latent: {clip_path} "
+                        f"shape={tuple(piece.shape)}"
+                    )
+                if int(piece.shape[1]) != expected_latent_dim:
+                    raise ValueError(
+                        f"Unexpected latent dimension for {clip_path}: "
+                        f"{piece.shape[1]} (expected {expected_latent_dim})"
+                    )
+                pieces.append(piece)
+                current_steps += int(piece.shape[0])
+                if current_steps >= max_steps:
+                    break
             if current_steps >= max_steps:
                 break
 

@@ -12,7 +12,12 @@ import soundfile as sf
 
 from xlanguage_dubbing import config
 from xlanguage_dubbing.audio.ffmpeg import extract_audio_segment
-from xlanguage_dubbing.core.cache import fingerprint, input_namespace, output_settings
+from xlanguage_dubbing.core.cache import (
+    fingerprint,
+    input_namespace,
+    output_settings,
+    synthesis_settings,
+)
 from xlanguage_dubbing.core.models import Segment
 from xlanguage_dubbing.tts.age_gender import (
     HF_MODEL_ID,
@@ -79,7 +84,7 @@ def irodori_render_fingerprint(segments: list[Segment], cache: SpeakerReferenceC
         references[speaker] = _file_sha256(path) if path is not None else None
     return _json_sha256({
         "settings": irodori_synthesis_settings(),
-        "output": output_settings(),
+        "synthesis": synthesis_settings(),
         "references": references,
         "segments": [(s.speaker_id, s.start, s.end, s.text_tgt) for s in segments],
     })
@@ -103,7 +108,7 @@ def render_fingerprint(segments: list[Segment], cache: SpeakerReferenceCache) ->
         references.append({"audio": hashes.get(key),
                            "prompt": prompt if config.TTS_ENGINE == "omnivoice" else ""})
     return fingerprint({
-        "output": output_settings(), "references": references,
+        "synthesis": synthesis_settings(), "references": references,
         "segments": [asdict(segment) for segment in segments],
     })
 

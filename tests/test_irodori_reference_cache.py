@@ -281,7 +281,11 @@ class IrodoriReferenceCacheTests(unittest.TestCase):
             segments,
             max_sec=120.0,
         )
-        self.assertEqual(ranges, [(0.0, 50.0), (60.0, 110.0), (120.0, 140.0)])
+        self.assertEqual(ranges, [
+            (float(start), float(start + 10))
+            for start in [0, 10, 20, 30, 40, 60, 70, 80, 90, 100, 120, 130]
+        ])
+        self.assertTrue(all(end - start <= 10.0 for start, end in ranges))
         self.assertEqual(sum(end - start for start, end in ranges), 120.0)
 
     def test_non_irodori_reference_builders_never_start_latent_worker(self) -> None:

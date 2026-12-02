@@ -16,7 +16,7 @@ from xlanguage_dubbing.core import cache, pipeline
 from xlanguage_dubbing.core.models import Segment, TtsMeta
 from xlanguage_dubbing.core.progress import ProgressStore
 from xlanguage_dubbing.tts.reference import SpeakerReferenceCache
-from xlanguage_dubbing.tts.voice_design import output_path_for_video
+from xlanguage_dubbing.tts.voice_design import output_path_for_video, render_fingerprint
 from xlanguage_dubbing.utils import PipelineError
 
 
@@ -74,6 +74,28 @@ class CacheIdentityTests(unittest.TestCase):
             ):
                 with self.subTest(setting=name), mock.patch.object(config, name, value):
                     self.assertNotEqual(original, output_path_for_video(video))
+
+    def test_render_identity_ignores_mix_and_height_but_tracks_synthesis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "input.mp4"
+            video.write_bytes(b"source")
+            segments = [Segment(0, 0.0, 1.0, "Hello", text_tgt="こんにちは", speaker_id="A")]
+            for engine in ("omnivoice", "voxcpm2", "irodori"):
+                with self.subTest(engine=engine), mock.patch.multiple(
+                    config, TTS_ENGINE=engine, ENABLE_VOICE_DESIGN=False,
+                ):
+                    refs = SpeakerReferenceCache(root / engine, tts_engine=engine)
+                    original = render_fingerprint(segments, refs)
+                    output = output_path_for_video(video)
+                    for key, value in (("DUBBED_VOLUME", 0.42), ("ORIGINAL_VOLUME", 0.73),
+                                       ("OUTPUT_SIZE", 234)):
+                        with mock.patch.object(config, key, value):
+                            self.assertEqual(original, render_fingerprint(segments, refs))
+                            if key != "ORIGINAL_VOLUME" or not config.ENABLE_AUDIO_SEPARATION:
+                                self.assertNotEqual(output, output_path_for_video(video))
+                    with mock.patch.object(config, "TTS_SAMPLE_RATE", 32000):
+                        self.assertNotEqual(original, render_fingerprint(segments, refs))
 
     def test_completion_rejects_unverified_corrupt_or_changed_references(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.multiple(

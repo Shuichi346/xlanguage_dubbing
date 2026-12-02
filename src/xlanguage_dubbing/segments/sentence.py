@@ -79,7 +79,7 @@ def merge_sentence_units(
         )
 
         if can_merge:
-            buf_end = seg.end
+            buf_end = max(buf_end, seg.end)
             buf_text = candidate
             buf_count += 1
             if not buf_lang:

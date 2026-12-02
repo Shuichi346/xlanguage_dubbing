@@ -92,10 +92,10 @@ This demo shows the result of translating and dubbing a short English video into
 - Homebrew packages:
 
 ```bash
-brew install ffmpeg cmake uv llama.cpp
+brew install ffmpeg uv llama.cpp
 ```
 
-- A recent `llama-server` supporting the PLaMo `plamo3` tokenizer. Upgrade an older Homebrew installation with `brew upgrade llama.cpp`.
+- A native `llama-server` supporting VibeVoice Q8 audio input and the PLaMo `plamo3` tokenizer; Homebrew 1.1.0 passed VibeVoice transcription and reference-clip inference. Upgrade an older Homebrew installation with `brew upgrade llama.cpp`.
 - Internet access for first-time dependency and model downloads.
 - A Hugging Face token in `HF_AUTH_TOKEN` when using whisper mode with pyannote diarization, and for any gated or authenticated model downloads.
 
@@ -115,9 +115,10 @@ cp .env.example .env
 
 Edit `.env` before running. At minimum, set `VIDEO_FOLDER`, `INPUT_LANG`, `OUTPUT_LANG`, `ASR_ENGINE`, `TTS_ENGINE`, and any model/token settings required by your selected engines.
 
-For whisper.cpp ASR, run the optional setup script:
+For whisper.cpp ASR, install CMake and run the optional setup script:
 
 ```bash
+brew install cmake
 chmod +x scripts/setup_whisper.sh
 ./scripts/setup_whisper.sh
 ```
@@ -192,7 +193,7 @@ When `ENABLE_AUDIO_SEPARATION=true`, the separated background stem is mixed at f
 | `WHISPER_LANG` | whisper.cpp language argument; normally follows `INPUT_LANG` or `auto`. |
 | `VAD_MODEL` | whisper.cpp VAD model name. |
 | `WHISPER_CPP_DIR` | Local whisper.cpp checkout path. |
-| `VIBEVOICE_SERVER_BIN` | Optional compatible `llama-server` path. Blank prefers the temporary project build; `llama-server` explicitly selects PATH/Homebrew. |
+| `VIBEVOICE_SERVER_BIN` | Compatible `llama-server` name or path. Blank resolves the installed PATH/Homebrew executable. |
 | `VIBEVOICE_N_CTX` | Native context length, default `65536`. Must exceed `VIBEVOICE_MAX_TOKENS` plus input tokens. |
 | `VIBEVOICE_N_GPU_LAYERS` | GPU layers, default `-1` for Metal. Set `0` for CPU, including the audio projector. |
 | `VIBEVOICE_MAX_TOKENS` | Maximum VibeVoice generation tokens. |
@@ -258,13 +259,9 @@ When `ENABLE_AUDIO_SEPARATION=true`, the separated background stem is mixed at f
 
 VibeVoice downloads the fixed official [`VibeVoice-ASR-Q8_0.gguf` and `mmproj-VibeVoice-ASR-Q8_0.gguf`](https://huggingface.co/ggml-org/VibeVoice-ASR-GGUF/tree/main) (about 8.94 GB combined) to project-root `models/VibeVoice-ASR-GGUF/`. The projector is required. Both files use one pinned model revision; the former `VIBEVOICE_MODEL` environment setting and MLX-specific chunk/memory options are removed. Existing MLX job directories remain intact and are not reused by the new profile.
 
-The currently installed Homebrew `llama.cpp` 1.0.0 predates [VibeVoice support](https://github.com/ggml-org/llama.cpp/pull/32329). Until Homebrew includes it, prepare a temporary isolated official runtime:
+Homebrew `llama.cpp` 1.1.0 (build 12774, commit `171527522`) passed fresh Q8/projector transcription and reference-clip inference on Apple Silicon. Blank `VIBEVOICE_SERVER_BIN` uses the installed server; set an explicit path such as `/opt/homebrew/bin/llama-server` to select a specific executable. PLaMo's executable setting remains independent.
 
-```bash
-bash scripts/setup_vibevoice.sh
-```
-
-This pins official commit `fc504f91d8cfdfcd9b0fedcf14600fd2b0e63420` under `models/llama.cpp-vibevoice/`; it does not change Homebrew or PLaMo's runtime. Blank `VIBEVOICE_SERVER_BIN` prefers that build. Once a future Homebrew version passes real Q8 transcription and reference-clip checks, set `VIBEVOICE_SERVER_BIN=llama-server` in `.env` to bypass the temporary build. Agent-facing migration criteria are recorded in `AGENTS.md`.
+The installed server is resolved through PATH/Homebrew. No project-local source build or dedicated VibeVoice setup script is needed. Verify fresh full-input and reference transcription when changing runtimes.
 
 The pipeline sends a whole audio input with its real duration to `/v1/chat/completions`; native encoding handles resampling to 24 kHz and audio chunks without resetting speaker IDs. Structured timestamps and speaker IDs are validated, and truncated output fails instead of becoming a completed transcript. The private authenticated loopback server is stopped after main ASR, after reference extraction, and on failures, before translation/TTS begins.
 
@@ -357,13 +354,21 @@ NeMo adds `nemo-speech/` under that base. Every ASR mode then adds `<translation
 
 The resulting work directory holds `progress.json`, `segments_src.json`, `segments_translated.json`, `subtitles_src.srt`, and `speaker_refs/`. NeMo also saves its validated CLI output as `nemo_speech.json` there. Translation saves atomic, source-bound per-segment checkpoints in `segments_translated.records/` and writes the aggregate JSON on completion.
 
-Every TTS engine, in both original-voice and voice-design modes, stores `seg_audio/`, per-utterance `tts_records/`, and aggregate `tts_meta.json` under `render/<fingerprint>/`. Render fingerprints include translated lines and timing, effective synthesis settings, and selected reference audio/latent contents or reference text as applicable. Irodori settings also include the server's `uv.lock` hash. Retimed tracks live under that render directory's `retime/<parts-and-cadence-fingerprint>/`, so changed individual speech durations cannot reuse an old joined video even when the total duration is unchanged.
+Every TTS engine, in both original-voice and voice-design modes, stores `seg_audio/`, per-utterance `tts_records/`, and aggregate `tts_meta.json` under `render/<fingerprint>/`. Render fingerprints include translated lines and timing, effective synthesis settings, and selected reference audio/latent contents or reference text as applicable. Irodori settings also include the server's `uv.lock` hash. Retimed tracks live under that render directory's `retime/<parts-cadence-and-height-fingerprint>/`, so changed individual speech durations or output height select a new render even when the total duration is unchanged.
 
 The translation namespace includes the model, prompt protocol, configured source language, target language, context length, and repetition penalty. Earlier translation-model checkpoints and final videos are not reused; the new work directory starts from ASR. Changing these translation settings selects another directory and output name. Translation resume also compares source text, timing, speakers, and languages.
 
-Resume validates source and cache identities instead of trusting file existence alone. A completed MP4 is skipped only with a matching completion manifest: `example.mp4` uses `example.complete.json`. The manifest checks the input, effective settings, output signature, and retained references; intentional `KEEP_TEMP=false` cleanup still allows completed-output skips. Folder scans exclude generated outputs from future dubbing inputs.
+Resume validates source and cache identities instead of trusting file existence alone. Demucs validates both cached stems and regenerates invalid stems when resuming separation. A completed MP4 is skipped only with a matching completion manifest: `example.mp4` uses `example.complete.json`. The manifest checks the input, effective settings, output signature, and retained references; intentional `KEEP_TEMP=false` cleanup still allows completed-output skips. Folder scans exclude generated outputs from future dubbing inputs.
 
-Media is staged and validated before atomic publication. Missing, failed, or corrupt required TTS prevents completed-video publication; valid sibling utterances remain reusable on retry. To force a full rerun for one configuration while preserving earlier results, move its work directory, final video, and completion manifest outside the input and work trees before rerunning. Moving only the final video and manifest rebuilds the mux while retaining validated speech and retimed caches.
+When source audio outlasts the video stream, retiming holds the final valid video frame through the remaining timeline. Media is staged and validated before atomic publication. Missing, failed, or corrupt required TTS prevents completed-video publication; valid sibling utterances remain reusable on retry. To force a full rerun for one configuration while preserving earlier results, move its work directory, final video, and completion manifest outside the input and work trees before rerunning. Moving only the final video and manifest rebuilds the mux while retaining validated speech and retimed caches.
+
+### Cache and failure behavior
+
+Translation failures are stored separately from target text and stop the job before TTS or completed publication. Rerunning retries unresolved lines and retains successful translations. Original-voice Irodori references use separately encoded clips of at most ten seconds, concatenated in order within the 120-second total limit.
+
+Changing final gains reuses generated speech and retimed tracks. Changing `OUTPUT_SIZE` reuses speech and selects a new video render; final filenames continue to distinguish effective synthesis, resolution and gains. The corrected merge/translation completion contracts use new analysis/completion identities, so the first run after this update does not reuse old analysis or completed-output claims. Existing files remain intact.
+
+The project requires Hugging Face Hub >=2.5.0 and ty >=1.0.0,<2 for development. Transformers remains pinned at 5.23.0 until CPU/MPS model inference compatibility with newer releases is verified.
 
 ## Troubleshooting
 

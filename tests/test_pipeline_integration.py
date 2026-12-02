@@ -121,7 +121,7 @@ class PipelineMediaTests(unittest.TestCase):
                         )
                     )
                 translated = [replace(s, text_tgt="こんにちは。") for s in segments]
-                stack.enter_context(
+                translate = stack.enter_context(
                     mock.patch.object(
                         pipeline, "translate_segments_resumable", return_value=translated
                     )
@@ -158,31 +158,40 @@ class PipelineMediaTests(unittest.TestCase):
                         wraps=pipeline.mux_retimed_video_with_tracks,
                     )
                 )
+                encode_video = stack.enter_context(
+                    mock.patch.object(pipeline, "encode_video_chunk_ts", wraps=pipeline.encode_video_chunk_ts)
+                )
+                separation_commands = []
                 if separated:
-                    wav = root / "stem.wav"
-                    run_cmd(
-                        [
-                            "ffmpeg",
-                            "-v",
-                            "error",
-                            "-y",
-                            "-i",
-                            str(video),
-                            "-vn",
-                            "-c:a",
-                            "pcm_s16le",
-                            str(wav),
-                        ]
-                    )
-                    stack.enter_context(
-                        mock.patch.object(
-                            pipeline, "separate_voice_and_background", return_value=(wav, wav)
-                        )
-                    )
+                    def separate_command(command, commands=separation_commands):
+                        if command[1:3] != ["-m", "demucs"]:
+                            return run_cmd(command)
+                        commands.append(command)
+                        self.assertEqual(command[command.index("--two-stems") + 1], "vocals")
+                        self.assertEqual(command[command.index("-d") + 1], demucs.DEMUCS_DEVICE)
+                        source = Path(command[-1])
+                        samples, sample_rate = sf.read(source, always_2d=True)
+                        staged = Path(command[command.index("-o") + 1]) / demucs.DEMUCS_MODEL / source.stem
+                        staged.mkdir(parents=True)
+                        for name in ("vocals.wav", "no_vocals.wav"):
+                            sf.write(staged / name, samples, sample_rate)
+                        return None
+
+                    stack.enter_context(mock.patch.object(demucs, "run_cmd", side_effect=separate_command))
                 work = cli._work_dir_for_video(video)
                 references = SpeakerReferenceCache(work / "speaker_refs", tts_engine="omnivoice")
-                pipeline.process_one_video(video, mock.Mock(), references)
                 output = output_path_for_video(video)
+                if not separated:
+                    # Even an invalid translator return must not reach TTS or mux.
+                    translate.return_value = [replace(translated[0], text_tgt="翻訳エラー"), translated[1]]
+                    with self.assertRaisesRegex(PipelineError, "翻訳未完了"):
+                        pipeline.process_one_video(video, mock.Mock(), references)
+                    generate.assert_not_called()
+                    mux.assert_not_called()
+                    self.assertFalse(output.exists())
+                    self.assertFalse(cache.completion_path(output).exists())
+                    translate.return_value = translated
+                pipeline.process_one_video(video, mock.Mock(), references)
                 self.assertTrue(
                     ffmpeg.validate_media_file(output, require_video=True, require_audio=True)
                 )
@@ -219,6 +228,49 @@ class PipelineMediaTests(unittest.TestCase):
                         cache.completed_output_is_valid(output, video, references.cache_dir)
                     )
                     self.assertEqual(mux.call_count, 2)
+
+                    # Final gains do not affect speech or video caches. Resolution
+                    # changes retain speech and create a distinct video render.
+                    synthesis_count = generate.call_count
+                    video_count = encode_video.call_count
+                    retimed = set(work.glob("render/*/retime/*/video_retimed.mp4"))
+                    original_stats = {path: path.stat().st_mtime_ns for path in retimed}
+                    with (
+                        mock.patch.multiple(config, ORIGINAL_VOLUME=0.25, DUBBED_VOLUME=0.8),
+                        mock.patch.object(pipeline, "ORIGINAL_VOLUME", 0.25),
+                        mock.patch.object(ffmpeg, "DUBBED_VOLUME", 0.8),
+                    ):
+                        mix_output = output_path_for_video(video)
+                        self.assertNotEqual(mix_output, output)
+                        pipeline.process_one_video(video, mock.Mock(), references)
+                        self.assertTrue(cache.completed_output_is_valid(mix_output, video, references.cache_dir))
+                    self.assertEqual(generate.call_count, synthesis_count)
+                    self.assertEqual(encode_video.call_count, video_count)
+                    self.assertEqual({path: path.stat().st_mtime_ns for path in retimed}, original_stats)
+                    with mock.patch.object(config, "OUTPUT_SIZE", 180), mock.patch.object(ffmpeg, "OUTPUT_SIZE", 180):
+                        resized_output = output_path_for_video(video)
+                        self.assertNotEqual(resized_output, output)
+                        pipeline.process_one_video(video, mock.Mock(), references)
+                        self.assertTrue(cache.completed_output_is_valid(resized_output, video, references.cache_dir))
+                    self.assertEqual(generate.call_count, synthesis_count)
+                    self.assertGreater(encode_video.call_count, video_count)
+                    self.assertEqual(len(set(work.glob("render/*/retime/*/video_retimed.mp4")) - retimed), 1)
+                else:
+                    self.assertEqual(len(separation_commands), 1)
+                    stems = work / "demucs" / demucs.DEMUCS_MODEL / "demucs_input"
+                    voice = stems / "vocals.wav"
+                    voice.write_bytes(b"interrupted stem")
+                    cache.completion_path(output).write_text("{}")
+                    pipeline.process_one_video(video, mock.Mock(), references)
+                    self.assertEqual(len(separation_commands), 2)
+                    self.assertTrue(ffmpeg.validate_audio_file(voice, sample_rate=44100, channels=2))
+                    self.assertTrue(cache.completed_output_is_valid(output, video, references.cache_dir))
+                    # Force another pipeline resume while keeping both stems valid.
+                    cache.completion_path(output).write_text("{}")
+                    pipeline.process_one_video(video, mock.Mock(), references)
+                    self.assertEqual(len(separation_commands), 2)
+                    self.assertEqual(generate.call_count, 2)
+                    self.assertEqual(transcribe.call_count, 1)
 
 
 class TranslationRecordTests(unittest.TestCase):

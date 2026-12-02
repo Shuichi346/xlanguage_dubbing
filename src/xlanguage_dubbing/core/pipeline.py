@@ -24,6 +24,7 @@ from xlanguage_dubbing.audio.ffmpeg import (
     encode_video_chunk_ts,
     ffprobe_duration_sec,
     ffprobe_has_audio,
+    ffprobe_video_end_sec,
     ffprobe_video_frame_rate,
     mux_retimed_video_with_tracks,
     remux_ts_to_mp4,
@@ -56,8 +57,9 @@ from xlanguage_dubbing.core.cache import (
     completed_output_is_valid,
     fingerprint,
     input_namespace,
-    output_settings,
     publish_completion,
+    synthesis_settings,
+    video_settings,
 )
 from xlanguage_dubbing.core.models import TtsMeta
 from xlanguage_dubbing.core.progress import ProgressStore, video_signature
@@ -83,6 +85,7 @@ from xlanguage_dubbing.translation.plamo import (
     PlamoTranslateClient,
     release_translation_model,
     translate_segments_resumable,
+    validate_translated_segments,
 )
 from xlanguage_dubbing.tts.reference import SpeakerReferenceCache
 from xlanguage_dubbing.utils import (
@@ -217,25 +220,10 @@ def process_one_video(
 
     # ===== 1. 音声入力準備 =====
     if ENABLE_AUDIO_SEPARATION:
-        if (
-            progress.step("demucs_done")
-            and progress.data.get("artifacts", {}).get("voice_audio_wav")
-            and progress.data.get("artifacts", {}).get("background_audio_wav")
-        ):
-            voice_audio_path = Path(progress.data["artifacts"]["voice_audio_wav"])
-            background_audio_path = Path(
-                progress.data["artifacts"]["background_audio_wav"]
-            )
-            if voice_audio_path.exists() and background_audio_path.exists():
-                print_step("1. Demucs音声分離: 既に完了（再開）")
-            else:
-                voice_audio_path, background_audio_path = (
-                    separate_voice_and_background(video_path, work_dir)
-                )
-        else:
-            voice_audio_path, background_audio_path = (
-                separate_voice_and_background(video_path, work_dir)
-            )
+        # The separator validates cached input and both stems before reuse.
+        voice_audio_path, background_audio_path = separate_voice_and_background(
+            video_path, work_dir
+        )
 
         progress.set_artifact("voice_audio_wav", str(voice_audio_path))
         progress.set_artifact("background_audio_wav", str(background_audio_path))
@@ -474,6 +462,8 @@ def process_one_video(
         release_translation_model()
         force_memory_cleanup()
 
+    validate_translated_segments(segments_translated)
+
     tts_work_dir = work_dir
     if ENABLE_VOICE_DESIGN:
         from xlanguage_dubbing.tts.reference import _json_sha256
@@ -481,7 +471,7 @@ def process_one_video(
         voice_fingerprint = build_designed_references(voice_audio_path, segments_src, ref_cache)
         render_fingerprint = _json_sha256({
             "voices": voice_fingerprint,
-            "output": output_settings(),
+            "synthesis": synthesis_settings(),
             "segments": [(s.speaker_id, s.start, s.end, s.text_tgt) for s in segments_translated],
         })
         tts_work_dir = work_dir / "render" / render_fingerprint[:20]
@@ -544,6 +534,7 @@ def process_one_video(
 
     retime_dir = tts_work_dir / "retime" / fingerprint({
         "parts": [asdict(part) for part in parts], "frame_rate": frame_rate,
+        "video": video_settings(),
     })[:20]
     video_chunk_dir = retime_dir / "video_chunks"
     dubbed_chunk_dir = retime_dir / "dubbed_chunks"
@@ -552,6 +543,7 @@ def process_one_video(
     ensure_dir(dubbed_chunk_dir)
     ensure_dir(orig_chunk_dir)
 
+    video_end = ffprobe_video_end_sec(video_path)
     print_step("   9-1. 映像チャンクを生成")
     video_chunks: list[Path] = []
     for i, part in enumerate(parts, start=1):
@@ -565,7 +557,7 @@ def process_one_video(
         encode_video_chunk_ts(
             video_path, out_ts,
             start=part.orig_start, end=part.orig_end, speed=part.speed,
-            target_frames=frame_counts[i - 1], frame_rate=frame_rate,
+            target_frames=frame_counts[i - 1], frame_rate=frame_rate, video_end_sec=video_end,
         )
 
     video_ts = retime_dir / "video_retimed.ts"

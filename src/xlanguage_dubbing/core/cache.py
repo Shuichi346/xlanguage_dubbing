@@ -29,7 +29,7 @@ def analysis_settings() -> dict:
         if key.startswith(prefixes) and not key.endswith("_BIN")
     }
     settings.update(
-        schema=2,
+        schema=3,
         engine=engine,
         language=config.INPUT_LANG,
         separation=config.ENABLE_AUDIO_SEPARATION,
@@ -79,6 +79,11 @@ def synthesis_settings() -> dict:
     }
 
 
+def video_settings() -> dict:
+    """Identify video encoding independently of speech and final mix gains."""
+    return {"schema": 1, "height": config.OUTPUT_SIZE}
+
+
 def output_settings() -> dict:
     """Identify synthesis and presentation choices independently of translation."""
     return {
@@ -118,7 +123,7 @@ def completed_output_is_valid(output: Path, video: Path, references: Path) -> bo
     from xlanguage_dubbing.core.progress import video_signature
 
     manifest = load_json_if_exists(completion_path(output))
-    if not isinstance(manifest, dict) or manifest.get("schema") != 2 or not output.is_file():
+    if not isinstance(manifest, dict) or manifest.get("schema") != 3 or not output.is_file():
         return False
     if (
         manifest.get("input") != input_namespace(video)
@@ -140,7 +145,7 @@ def publish_completion(output: Path, video: Path, references: Path) -> None:
     atomic_write_json(
         completion_path(output),
         {
-            "schema": 2,
+            "schema": 3,
             "input": input_namespace(video),
             "settings": fingerprint(output_settings()),
             "output": video_signature(output),
