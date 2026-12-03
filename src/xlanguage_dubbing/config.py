@@ -291,13 +291,6 @@ SPACY_UNIT_MERGE_MAX_GAP_SEC = _env_float("SPACY_UNIT_MERGE_MAX_GAP_SEC", 1.20)
 SPACY_MIN_WEIGHT = _env_int("SPACY_MIN_WEIGHT", 1)
 
 # =========================
-# 翻訳異常検出
-# =========================
-
-OUTPUT_REPEAT_THRESHOLD = _env_int("OUTPUT_REPEAT_THRESHOLD", 3)
-INPUT_REPEAT_THRESHOLD = _env_int("INPUT_REPEAT_THRESHOLD", 4)
-
-# =========================
 # 音量ミックス
 # =========================
 

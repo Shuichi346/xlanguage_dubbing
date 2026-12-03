@@ -20,9 +20,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from xlanguage_dubbing import config
 from xlanguage_dubbing.audio.segment_io import load_segments_json, save_segments_json_atomic
 from xlanguage_dubbing.config import (
-    INPUT_REPEAT_THRESHOLD,
     OUTPUT_LANG,
-    OUTPUT_REPEAT_THRESHOLD,
     PLAMO_TRANSLATE_FILE,
     PLAMO_TRANSLATE_N_CTX,
     PLAMO_TRANSLATE_N_GPU_LAYERS,
@@ -191,67 +189,6 @@ atexit.register(release_translation_model)
 # =========================================================
 
 
-def _has_consecutive_repeats(phrases: list[str], threshold: int) -> bool:
-    """フレーズリスト内に連続で threshold 回以上同じフレーズがあるか検査する。
-
-    LLM が暴走して「the the the the」「ありますありますあります」のように
-    同じフレーズを連続リピートするケースのみを検出する。
-    英語の冠詞や前置詞など、文中に自然に複数回出現する単語は
-    連続でなければ正常とみなす。
-    """
-    if len(phrases) < threshold:
-        return False
-    consecutive = 1
-    for i in range(1, len(phrases)):
-        if phrases[i] == phrases[i - 1]:
-            consecutive += 1
-            if consecutive >= threshold:
-                return True
-        else:
-            consecutive = 1
-    return False
-
-
-def _detect_repeated_phrases(text: str) -> bool:
-    """翻訳結果に同一フレーズが連続でN回以上繰り返されているか検査する。
-
-    「the the the」「ありますありますあります」のような LLM の暴走パターンのみ検出する。
-    文中の非連続な同一単語出現（英語の冠詞など自然な繰り返し）は検出しない。
-    """
-    t = (text or "").strip()
-    if not t:
-        return False
-
-    phrases = re.split(r"[。、！？!?,.\s]+", t)
-    phrases = [p.strip() for p in phrases if len(p.strip()) >= 2]
-
-    if _has_consecutive_repeats(phrases, OUTPUT_REPEAT_THRESHOLD):
-        return True
-
-    # Japanese has no word separators. Require three or more copies of a
-    # multi-character unit so normal reduplication (e.g. 時々 or はいはい) survives.
-    threshold = max(3, OUTPUT_REPEAT_THRESHOLD)
-    pattern = (
-        r"([\u3040-\u30ff\u3400-\u9fff]{3,256}?)"
-        + r"\1{" + str(threshold - 1) + r",}"
-    )
-    for match in re.finditer(pattern, t):
-        unit = match.group(1)
-        # A repeated single character or two-character word can also match as
-        # an artificial longer unit; require its shortest period to be >= 3.
-        if not any(
-            len(unit) % size == 0 and unit == unit[:size] * (len(unit) // size)
-            for size in (1, 2)
-        ):
-            return True
-    return False
-
-
-def is_translation_glitch(text: str) -> bool:
-    """翻訳結果が異常かどうかを判定する。"""
-    return _detect_repeated_phrases(text)
-
-
 def _is_translation_error_placeholder(text: str) -> bool:
     """テキストが翻訳エラーのプレースホルダーかどうかを判定する。"""
     t = (text or "").strip()
@@ -274,8 +211,10 @@ def _translation_problem(source: str, target: str) -> str:
         return "翻訳結果が空です。"
     if _is_translation_error_placeholder(target):
         return "翻訳結果に以前のエラープレースホルダーがあります。"
-    if is_translation_glitch(target):
-        return "翻訳結果に異常な連続反復があります。"
+    output_length = len(target.strip())
+    limit = max(300, len(source.strip()) * 4)
+    if output_length > limit:
+        return f"翻訳結果の文字数が上限を超えています（{output_length}文字 > {limit}文字）。"
     return ""
 
 
@@ -291,29 +230,6 @@ def prepare_translated_segments_for_tts(
             seg = replace(seg, text_tgt=TRANSLATION_INCOMPLETE_TEXT)
         prepared.append(seg)
     return prepared, unresolved
-
-
-def _is_repetitive_input(text: str) -> bool:
-    """入力テキストが連続繰り返しで翻訳不要かを判定する。
-
-    LLM の暴走による連続リピートのみを検出する。
-    文中に自然に同じ単語が複数回出現するケースは正常とみなす。
-    """
-    t = (text or "").strip()
-    if not t:
-        return True
-
-    phrases = re.findall(r'"([^"]+)"', t)
-    if not phrases:
-        phrases = re.split(r"(?<=[\.\!\?])\s+", t)
-        phrases = [p.strip() for p in phrases if p.strip()]
-
-    if len(phrases) <= 2:
-        return False
-
-    # 連続出現のみ検出する
-    phrases_lower = [p.strip().lower() for p in phrases]
-    return _has_consecutive_repeats(phrases_lower, INPUT_REPEAT_THRESHOLD)
 
 
 def _build_prompt(text: str, source_lang: str, target_lang: str) -> str:
@@ -410,9 +326,6 @@ def translate_segment_safely(
     if not t:
         return ""
 
-    if _is_repetitive_input(t):
-        raise PlamoTranslateError("入力に異常な連続反復があります。")
-
     if len(t) <= 2000:
         out, _ = client.translate(
             t, source_lang=source_lang, target_lang=target_lang
@@ -429,8 +342,6 @@ def translate_segment_safely(
         p = p.strip()
         if not p:
             continue
-        if _is_repetitive_input(p):
-            raise PlamoTranslateError("入力の一部に異常な連続反復があります。")
         out, _ = client.translate(
             p, source_lang=source_lang, target_lang=target_lang
         )

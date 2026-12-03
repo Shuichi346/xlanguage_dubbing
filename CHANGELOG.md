@@ -4,15 +4,21 @@
 
 ### Fixed
 
+- Accepted natural translated emphasis such as repeated `何年も` and `やめて` instead of classifying it as a translation loop.
 - Restored native Irodori audio decoding and saving with FFmpeg 9.1 by migrating its old Python 3.10 / PyTorch 2.10 / TorchCodec 0.10 environment to the updated fork's supported stack.
 - Unset an unconfigured Irodori API key in automatic and generated manual launchers instead of passing an empty key that caused HTTP 401 responses.
 
 ### Changed
 
+- Replaced repetition-based translation validation with a character-count limit: rejected outputs strictly longer than `max(300, source characters * 4)`, while retaining token-limit failures and retryable spoken notices.
 - Completed videos with unresolved translations by speaking `翻訳未完了` for those segments and reporting `翻訳未完了あり` with segment numbers at exit, instead of failing the job. Kept failed translations retryable, marked completion manifests with unresolved numbers, and retained their temporary data even with `KEEP_TEMP=false`.
 - Updated the Irodori server pin to `6c487462a97577af9b079c2ff80405987a67b68a`, whose committed lock selects inference `968a3c705dbba68d7d16aa73826e3eea666aa716`, Python 3.13, PyTorch 2.15.0, TorchAudio 2.11.1 and TorchCodec 1.0.0 on macOS without dependency overrides.
 - Updated main TorchCodec to 1.0.0 while retaining PyTorch 2.15.0, TorchAudio 2.11.1 and FFmpeg 9.1.
 - Preserved incompatible Irodori virtual environments before creating the Python 3.13 environment, and retained existing model files, job caches and the previous official-server checkout.
+
+### Removed
+
+- Removed input/output consecutive-word and phrase repetition detectors and the unused `INPUT_REPEAT_THRESHOLD` / `OUTPUT_REPEAT_THRESHOLD` settings from project configuration and environment templates.
 
 ## 2026-12-02
 

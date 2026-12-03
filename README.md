@@ -220,7 +220,6 @@ When `ENABLE_AUDIO_SEPARATION=true`, the separated background stem is mixed at f
 | `PLAMO_TRANSLATE_RETRIES` | Translation attempts, default `3`. |
 | `PLAMO_TRANSLATE_RETRY_BACKOFF_SEC` | Base retry delay in seconds, default `1.5`. |
 | `PLAMO_TRANSLATE_REPEAT_PENALTY` | Repetition penalty, default `1.0`. |
-| `OUTPUT_REPEAT_THRESHOLD`, `INPUT_REPEAT_THRESHOLD` | Repetition thresholds used to detect translation glitches. |
 
 ### TTS Engines
 
@@ -363,6 +362,8 @@ Resume validates source and cache identities instead of trusting file existence 
 When source audio outlasts the video stream, retiming holds the final valid video frame through the remaining timeline. Media is staged and validated before atomic publication. Missing, failed, or corrupt required TTS prevents completed-video publication; valid sibling utterances remain reusable on retry. To force a full rerun for one configuration while preserving earlier results, move its work directory, final video, and completion manifest outside the input and work trees before rerunning. Moving only the final video and manifest rebuilds the mux while retaining validated speech and retimed caches.
 
 ### Cache and failure behavior
+
+Translation validation rejects output longer than `max(300, source characters * 4)` after trimming leading/trailing whitespace; output exactly at the limit is accepted. Natural word/phrase repetitions are allowed in both input and output. Empty results, legacy error placeholders, and generations stopped at the token limit remain unresolved.
 
 Translation failures are stored separately from cached target text. Unresolved segments speak `翻訳未完了` (translation incomplete), and the video is completed. The CLI reports `翻訳未完了あり` with segment numbers and exits successfully if media generation succeeds. Rerunning retries unresolved lines while retaining successful translations; completion manifests record unresolved numbers so these videos are not skipped. Their temporary data is retained even with `KEEP_TEMP=false` to support retry. Required TTS failures still prevent publication. Original-voice Irodori references use separately encoded clips of at most ten seconds, concatenated in order within the 120-second total limit.
 
