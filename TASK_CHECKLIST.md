@@ -57,3 +57,24 @@ No commits, pushes or merges. The user subsequently authorized retirement of the
 - [x] Verified 22 VibeVoice tests, project-wide Ruff/ty, actual installed-server selection/execution and preservation of both Q8 model files.
 - [x] Updated CHANGELOG.md, NOTES.md and AGENTS.md; reviewed deletion scope and whitespace.
 - [x] Inspected `git clean -ndX`; retained required models, environment, lockfile and job caches instead of purging every ignored file.
+
+## Irodori / FFmpeg 9 stack — 2026-12-03
+
+Current: Complete
+Next: None
+
+- [x] Confirmed updated server/inference manifests and macOS lock select Python >=3.13, PyTorch 2.15.0, TorchAudio 2.11.1 and TorchCodec 1.0.0 without overrides.
+- [x] Update reproducible setup pin, preserve the previous Python environment and install the committed server lock.
+- [x] Upgrade main TorchCodec to 1.0.0; retain main PyTorch 2.15.0, TorchAudio 2.11.1 and FFmpeg 9.1.
+- [x] Verify native decode/save in both environments and ordered codec-only reference latent generation.
+- [x] Verify short CPU MeanFlow voice design and latent-based cloning through the production server client.
+- [x] Run affected regressions, required lint/type and package compatibility checks.
+- [x] Update maintenance docs and both READMEs; review documentation references.
+
+Use only CPU/MPS on macOS arm64. Preserve model/job artifacts and the previous server
+checkout/environment. Native checks have finite subprocess/request timeouts; do not
+claim a processing-speed improvement without a controlled measurement.
+
+Native inference checkpoint: audio I/O passed in both Python 3.13 environments. Initial unauthenticated startup exposed a pre-existing empty-API-key/HTTP401 issue; blank keys are now unset in automatic/manual launch environments. The focused auth regressions and required Ruff/ty checks passed. CPU MF design/codec/cloning passed: 5.36-second designed voice, two separately encoded clips, 134 x 32 FP32 latent and 3.40-second cloned speech at 48 kHz. Both owned servers exited.
+
+Final stack verification: 160 unit/integration tests, Ruff, ty, both package checks, setup/launcher shell syntax and 48 README local references passed. Fresh WAV/FLAC round trips, 5.36-second CPU MF design, ordered two-clip FP32 reference encoding and 3.40-second latent-based cloning passed. No MPS throughput or full-video benchmark was performed.

@@ -101,7 +101,7 @@ brew install ffmpeg uv llama.cpp
 
 Linux, Windows, and CUDA workflows are not supported by this repository configuration.
 
-Dependency resolution targets macOS arm64. The project pins PyTorch `2.15.0`, TorchAudio `2.11.1`, TorchCodec `0.17.0`, and Demucs `4.1.0`; native decoding and synthetic media checks passed with FFmpeg `9.0.2`. Keep FFmpeg 9. MLX Audio, MLX, and MLX LM are no longer required. Irodori uses its separate pinned server environment described below.
+Dependency resolution targets macOS arm64. The project pins PyTorch `2.15.0`, TorchAudio `2.11.1`, TorchCodec `1.0.0`, and Demucs `4.1.0`; native decoding and synthetic media checks passed with FFmpeg `9.1`. Keep FFmpeg 9. MLX Audio, MLX, and MLX LM are no longer required. Irodori uses its separate pinned server environment described below.
 
 ## Installation
 
@@ -131,11 +131,11 @@ For Irodori TTS, run the setup helper from this repository root, for both new an
 bash scripts/setup_irodori.sh
 ```
 
-The helper clones [Shuichi346/Irodori-TTS-Server-nonWatermark](https://github.com/Shuichi346/Irodori-TTS-Server-nonWatermark), pinned to commit `ee9fd035cb65223927eb4058d89cb76708756732`. It installs the server's committed lockfile with `uv sync --locked --extra cpu --inexact`; that lockfile pins the [Irodori-TTS-nonWatermark inference package](https://github.com/Shuichi346/Irodori-TTS-nonWatermark) to commit `0e984c21294ab699476c4b78e2f117b07a485163`. Both the server and inference package use the nonWatermark forks. SilentCipher initialization, watermark embedding, and their dependencies are removed. The server API and MeanFlow checkpoint remain unchanged; no speedup has been measured here.
+The helper clones [Shuichi346/Irodori-TTS-Server-nonWatermark](https://github.com/Shuichi346/Irodori-TTS-Server-nonWatermark), pinned to commit `6c487462a97577af9b079c2ff80405987a67b68a`. It installs the server's committed lockfile with `uv sync --python 3.13 --locked --extra cpu --inexact`; that lockfile pins the [Irodori-TTS-nonWatermark inference package](https://github.com/Shuichi346/Irodori-TTS-nonWatermark) to commit `968a3c705dbba68d7d16aa73826e3eea666aa716`. Both the server and inference package use the nonWatermark forks. SilentCipher initialization, watermark embedding, and their dependencies are removed. The server API and MeanFlow checkpoint remain unchanged; no speedup has been measured here.
 
-The old `./Irodori-TTS-Server` checkout is preserved. The helper rejects an existing checkout from another repository rather than changing its origin. Use the new default directory or a separate clone of the server fork; clean fork checkouts are updated to the pinned server commit.
+The Irodori environment uses Python 3.13 with PyTorch `2.15.0`, TorchAudio `2.11.1` and TorchCodec `1.0.0`, selected by the committed server lock without dependency overrides. The helper preserves an incompatible `.venv` as `.venv-before-python313-<timestamp>-<pid>` before creating the new environment. The old `./Irodori-TTS-Server` checkout is preserved. The helper rejects an existing checkout from another repository rather than changing its origin. Use the new default directory or a separate clone of the server fork; clean fork checkouts are updated to the pinned server commit.
 
-For a custom server location, pass the same path used by `IRODORI_TTS_DIR` as the helper's first argument, for example `bash scripts/setup_irodori.sh /absolute/path/Irodori-TTS-Server-nonWatermark`. The helper also accepts an exported `IRODORI_TTS_DIR`; it does not load `.env`. Updating the checkpoint name alone does not update the inference package. See the [Irodori migration settings](#irodori-meanflow) and [runtime details](NOTES.md#2026-10-23).
+For a custom server location, pass the same path used by `IRODORI_TTS_DIR` as the helper's first argument, for example `bash scripts/setup_irodori.sh /absolute/path/Irodori-TTS-Server-nonWatermark`. The helper also accepts an exported `IRODORI_TTS_DIR`; it does not load `.env`. Updating the checkpoint name alone does not update the inference package. See the [Irodori migration settings](#irodori-meanflow) and [runtime details](NOTES.md#2026-12-03).
 
 The default `IRODORI_TTS_DIR=./Irodori-TTS-Server-nonWatermark` expects that checkout inside this repository root. When `TTS_ENGINE=irodori`, the pipeline first uses that server environment in a short-lived process to build missing speaker-reference latent caches. With `IRODORI_TTS_AUTO_START=true`, it then starts the long-running server automatically.
 

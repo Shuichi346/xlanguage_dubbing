@@ -286,6 +286,28 @@ class IrodoriTtsTests(unittest.TestCase):
             self.assertFalse((server / "key-injected").exists())
             self.assertFalse((root / "directory-injected").exists())
 
+    def test_manual_loopback_start_unsets_unconfigured_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            binary = root / "bin"
+            binary.mkdir()
+            uv = binary / "uv"
+            uv.write_text('#!/bin/sh\n[ "${IRODORI_API_KEY+x}" != x ]\n')
+            uv.chmod(0o700)
+            script = root / "start.sh"
+            with (
+                mock.patch.object(health, "_is_irodori_tts", return_value=True),
+                mock.patch.multiple(health, IRODORI_TTS_DIR=root,
+                                    IRODORI_TTS_SERVER_HOST="127.0.0.1", IRODORI_TTS_API_KEY=""),
+            ):
+                health.generate_start_script(script)
+            result = subprocess.run(
+                [str(script)], env={**os.environ, "PATH": f"{binary}:/usr/bin:/bin",
+                                    "IRODORI_API_KEY": "unrelated-old-key"},
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_manual_start_rejects_unprotected_external_bind_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             script = Path(temporary_directory) / "start.sh"
@@ -305,8 +327,11 @@ class IrodoriTtsTests(unittest.TestCase):
             self.assertEqual(irodori_tts._server_env()["IRODORI_API_KEY"], "selected-test-key")
             self.assertNotIn("VIRTUAL_ENV", irodori_tts._server_env())
             self.assertEqual(irodori_tts._auth_headers(), {"Authorization": "Bearer selected-test-key"})
-        with mock.patch.object(irodori_tts, "IRODORI_TTS_API_KEY", ""):
-            self.assertEqual(irodori_tts._server_env()["IRODORI_API_KEY"], "")
+        with (
+            mock.patch.dict(os.environ, {"IRODORI_API_KEY": "unrelated-old-key"}),
+            mock.patch.object(irodori_tts, "IRODORI_TTS_API_KEY", ""),
+        ):
+            self.assertNotIn("IRODORI_API_KEY", irodori_tts._server_env())
             self.assertEqual(irodori_tts._auth_headers(), {})
 
     def test_auto_start_rejects_unprotected_custom_host_arguments(self) -> None:

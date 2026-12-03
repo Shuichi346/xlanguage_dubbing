@@ -10,7 +10,7 @@ if [[ "$server_dir" != /* ]]; then
 fi
 
 server_source="https://github.com/Shuichi346/Irodori-TTS-Server-nonWatermark.git"
-server_revision="ee9fd035cb65223927eb4058d89cb76708756732"
+server_revision="6c487462a97577af9b079c2ff80405987a67b68a"
 
 command -v git >/dev/null
 command -v uv >/dev/null
@@ -38,6 +38,15 @@ if [[ ! -f "$server_dir/pyproject.toml" ]]; then
     exit 1
 fi
 
+# Preserve an incompatible environment before uv creates the Python 3.13 environment.
+server_venv="$server_dir/.venv"
+if [[ -x "$server_venv/bin/python" ]] && ! "$server_venv/bin/python" -c \
+    'import sys; raise SystemExit(sys.version_info[:2] != (3, 13))'; then
+    previous_venv="$server_dir/.venv-before-python313-$(date +%Y%m%d%H%M%S)-$$"
+    mv "$server_venv" "$previous_venv"
+    echo "Preserved previous server environment: $previous_venv"
+fi
+
 # Keep installation in the server environment even from an activated project venv.
 unset VIRTUAL_ENV
-uv sync --project "$server_dir" --locked --extra cpu --inexact
+uv sync --project "$server_dir" --python 3.13 --locked --extra cpu --inexact

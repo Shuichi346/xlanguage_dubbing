@@ -12,13 +12,18 @@ FORK = "https://github.com/Shuichi346/Irodori-TTS-Server-nonWatermark.git"
 
 
 class IrodoriSetupTests(unittest.TestCase):
-    def _run_setup(self, origin: str, *, outdated: bool = False, dirty: bool = False):
+    def _run_setup(self, origin: str, *, outdated: bool = False, dirty: bool = False, legacy_environment: bool = False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             server = root / "server with spaces"
             server.mkdir()
             manifest = server / "pyproject.toml"
             manifest.write_text("preserve local configuration\n")
+            if legacy_environment:
+                python = server / ".venv/bin/python"
+                python.parent.mkdir(parents=True)
+                python.write_text("#!/bin/sh\nexit 1\n")
+                python.chmod(0o755)
             tools = root / "bin"
             tools.mkdir()
             git = tools / "git"
@@ -60,6 +65,11 @@ printf '%s\\0' "$@" > "$UV_LOG"
                 text=True,
                 check=False,
             )
+            if legacy_environment:
+                backups = list(server.glob(".venv-before-python313-*"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual((backups[0] / "bin/python").read_text(), "#!/bin/sh\nexit 1\n")
+                self.assertFalse((server / ".venv").exists())
             uv_log = root / "uv.log"
             arguments = uv_log.read_bytes().decode().split("\0")[:-1] if uv_log.exists() else []
             self.assertEqual(manifest.read_text(), "preserve local configuration\n")
@@ -68,8 +78,14 @@ printf '%s\\0' "$@" > "$UV_LOG"
     def test_matching_fork_uses_locked_sync_in_its_own_environment(self):
         result, arguments, git_log, server = self._run_setup(FORK)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(arguments, ["sync", "--project", server, "--locked", "--extra", "cpu", "--inexact"])
+        self.assertEqual(arguments, ["sync", "--project", server, "--python", "3.13", "--locked", "--extra", "cpu", "--inexact"])
         self.assertNotIn("checkout", git_log)
+
+    def test_legacy_python_environment_is_preserved_before_sync(self):
+        result, arguments, _, _ = self._run_setup(FORK, legacy_environment=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Preserved previous server environment:", result.stdout)
+        self.assertIn("3.13", arguments)
 
     def test_original_checkout_is_preserved_and_rejected(self):
         result, arguments, git_log, _ = self._run_setup("https://github.com/Aratako/Irodori-TTS-Server.git")

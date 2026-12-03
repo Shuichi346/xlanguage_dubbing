@@ -125,7 +125,11 @@ def _server_env() -> dict[str, str]:
     # A server-local checkpoint must not override the pipeline's selected model.
     env["IRODORI_CHECKPOINT"] = ""
     env["IRODORI_DEFAULT_NUM_STEPS"] = str(IRODORI_TTS_NUM_STEPS)
-    env["IRODORI_API_KEY"] = IRODORI_TTS_API_KEY
+    if IRODORI_TTS_API_KEY:
+        env["IRODORI_API_KEY"] = IRODORI_TTS_API_KEY
+    else:
+        # An empty string enables authentication in the server's Settings model.
+        env.pop("IRODORI_API_KEY", None)
     return env
 
 

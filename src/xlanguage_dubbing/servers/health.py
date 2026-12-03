@@ -60,6 +60,10 @@ def generate_start_script(output_path: Path) -> None:
             f"--host {shlex.quote(IRODORI_TTS_SERVER_HOST)} "
             f"--port {IRODORI_TTS_SERVER_PORT}"
         )
+        auth_environment = (
+            f"export IRODORI_API_KEY={shlex.quote(IRODORI_TTS_API_KEY)}"
+            if IRODORI_TTS_API_KEY else "unset IRODORI_API_KEY"
+        )
         script = f"""#!/bin/bash
 set -euo pipefail
 
@@ -76,7 +80,7 @@ export IRODORI_CODEC_DETERMINISTIC_ENCODE=true
 export IRODORI_HF_CHECKPOINT={shlex.quote(IRODORI_HF_CHECKPOINT)}
 export IRODORI_CHECKPOINT=''
 export IRODORI_DEFAULT_NUM_STEPS={IRODORI_TTS_NUM_STEPS}
-export IRODORI_API_KEY={shlex.quote(IRODORI_TTS_API_KEY)}
+{auth_environment}
 
 cd {shlex.quote(str(IRODORI_TTS_DIR))}
 {start_command}

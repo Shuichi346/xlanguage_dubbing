@@ -101,7 +101,7 @@ brew install ffmpeg uv llama.cpp
 
 Linux・Windows・CUDA ワークフローはこのリポジトリ構成ではサポートされていません。
 
-依存関係の解決対象は macOS arm64 です。PyTorch `2.15.0`・TorchAudio `2.11.1`・TorchCodec `0.17.0`・Demucs `4.1.0` を固定し、FFmpeg `9.0.2` でネイティブデコードと合成メディアの検証を通過しています。FFmpeg 9 を維持してください。MLX Audio・MLX・MLX LM は不要になりました。Irodori は後述する独立した固定環境で動作します。
+依存関係の解決対象は macOS arm64 です。PyTorch `2.15.0`・TorchAudio `2.11.1`・TorchCodec `1.0.0`・Demucs `4.1.0` を固定し、FFmpeg `9.1` でネイティブデコードと合成メディアの検証を通過しています。FFmpeg 9 を維持してください。MLX Audio・MLX・MLX LM は不要になりました。Irodori は後述する独立した固定環境で動作します。
 
 ## インストール
 
@@ -131,11 +131,11 @@ Irodori TTS を使う場合は、新規・既存環境ともに、このリポ�
 bash scripts/setup_irodori.sh
 ```
 
-このスクリプトは [Shuichi346/Irodori-TTS-Server-nonWatermark](https://github.com/Shuichi346/Irodori-TTS-Server-nonWatermark) をクローンし、コミット `ee9fd035cb65223927eb4058d89cb76708756732` に固定します。サーバーに同梱されたロックファイルを `uv sync --locked --extra cpu --inexact` でインストールし、推論ライブラリにも [Irodori-TTS-nonWatermark](https://github.com/Shuichi346/Irodori-TTS-nonWatermark) のコミット `0e984c21294ab699476c4b78e2f117b07a485163` を使用します。サーバー・推論ライブラリともに nonWatermark フォークです。SilentCipher の初期化・ウォーターマーク埋め込み・関連依存パッケージを削除しています。サーバー API と MeanFlow のモデルは変わりません。処理速度の改善量は未測定です。
+このスクリプトは [Shuichi346/Irodori-TTS-Server-nonWatermark](https://github.com/Shuichi346/Irodori-TTS-Server-nonWatermark) をクローンし、コミット `6c487462a97577af9b079c2ff80405987a67b68a` に固定します。サーバーに同梱されたロックファイルを `uv sync --python 3.13 --locked --extra cpu --inexact` でインストールし、推論ライブラリにも [Irodori-TTS-nonWatermark](https://github.com/Shuichi346/Irodori-TTS-nonWatermark) のコミット `968a3c705dbba68d7d16aa73826e3eea666aa716` を使用します。サーバー・推論ライブラリともに nonWatermark フォークです。SilentCipher の初期化・ウォーターマーク埋め込み・関連依存パッケージを削除しています。サーバー API と MeanFlow のモデルは変わりません。処理速度の改善量は未測定です。
 
-従来の `./Irodori-TTS-Server` は残します。セットアップ先が別リポジトリの既存チェックアウトだった場合、スクリプトは origin を変更せず終了します。新しいデフォルトの場所、またはサーバーフォークを別途クローンした場所を使用してください。変更のないフォークのチェックアウトは、固定したサーバーコミットに更新します。
+Irodori環境はPython 3.13と、サーバーのロックファイルで選ばれるPyTorch `2.15.0`・TorchAudio `2.11.1`・TorchCodec `1.0.0`を使用し、依存制約は上書きしません。互換性のない既存の `.venv` は `.venv-before-python313-<日時>-<PID>` へ退避してから新しい環境を作成します。従来の `./Irodori-TTS-Server` は残します。セットアップ先が別リポジトリの既存チェックアウトだった場合、スクリプトは origin を変更せず終了します。新しいデフォルトの場所、またはサーバーフォークを別途クローンした場所を使用してください。変更のないフォークのチェックアウトは、固定したサーバーコミットに更新します。
 
-サーバーの場所を変更している場合は、`bash scripts/setup_irodori.sh /absolute/path/Irodori-TTS-Server-nonWatermark` のように、`IRODORI_TTS_DIR` と同じパスを第1引数に指定してください。シェルでエクスポートした `IRODORI_TTS_DIR` も使えますが、このスクリプトは `.env` を読み込みません。モデル名を変えるだけでは推論ライブラリは更新されません。[Irodori の移行設定](#irodori-meanflow)と[実行環境の詳細](NOTES.md#2026-10-23)も参照してください。
+サーバーの場所を変更している場合は、`bash scripts/setup_irodori.sh /absolute/path/Irodori-TTS-Server-nonWatermark` のように、`IRODORI_TTS_DIR` と同じパスを第1引数に指定してください。シェルでエクスポートした `IRODORI_TTS_DIR` も使えますが、このスクリプトは `.env` を読み込みません。モデル名を変えるだけでは推論ライブラリは更新されません。[Irodori の移行設定](#irodori-meanflow)と[実行環境の詳細](NOTES.md#2026-12-03)も参照してください。
 
 デフォルトの `IRODORI_TTS_DIR=./Irodori-TTS-Server-nonWatermark` は、このリポジトリルート内にそのチェックアウトがあることを想定しています。`TTS_ENGINE=irodori` では、まずその環境の短命プロセスで未生成の話者参照潜在キャッシュを作成します。`IRODORI_TTS_AUTO_START=true` の場合は、その後に長時間動作するサーバーを自動起動します。
 
