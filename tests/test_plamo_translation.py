@@ -224,8 +224,11 @@ class PlamoTranslationTests(unittest.TestCase):
             client.translate.side_effect = [
                 ("こんにちは。", "stop"), ("ありますありますあります", "stop"), ("さようなら。", "stop"),
             ]
-            with self.assertRaisesRegex(PipelineError, "翻訳未完了.*2"):
-                plamo.translate_segments_resumable(client, sources, path, progress)
+            result = plamo.translate_segments_resumable(client, sources, path, progress)
+            speech, unresolved = plamo.prepare_translated_segments_for_tts(result)
+            self.assertEqual(unresolved, [2])
+            self.assertEqual(speech[1].text_tgt, "翻訳未完了")
+            self.assertEqual(result[1].text_tgt, "")
             self.assertEqual(client.translate.call_count, 3)
             payload = json.loads(path.read_text())
             self.assertEqual([row["text_tgt"] for row in payload], ["こんにちは。", "", "さようなら。"])
@@ -252,7 +255,7 @@ class PlamoTranslationTests(unittest.TestCase):
             path = root / "segments.json"
             progress = ProgressStore(root / "progress.json", video)
             sources = [Segment(0, 0, 2, "Hello", detected_lang="en")]
-            for target in ("翻訳エラー", "正しい部分です。 翻訳エラー 次の部分です。", "（繰り返し音声）"):
+            for target in ("翻訳エラー", "翻訳未完了", "正しい部分です。 翻訳エラー 次の部分です。", "（繰り返し音声）"):
                 save_segments_json_atomic([replace(sources[0], text_tgt=target)], path)
                 progress.set_artifact("translation_namespace", plamo.translation_namespace())
                 # A preceding successful record must not mask the legacy fixture.
@@ -273,21 +276,27 @@ class PlamoTranslationTests(unittest.TestCase):
             progress = ProgressStore(root / "progress.json", video)
             client = mock.Mock()
             client.translate.side_effect = plamo.PlamoTranslateError("request failed")
-            with self.assertRaisesRegex(PipelineError, "翻訳未完了"):
-                plamo.translate_segments_resumable(
-                    client, [Segment(0, 0, 1, "Hello", detected_lang="en")],
-                    root / "segments.json", progress,
-                )
+            result = plamo.translate_segments_resumable(
+                client, [Segment(0, 0, 1, "Hello", detected_lang="en")],
+                root / "segments.json", progress,
+            )
+            self.assertEqual(result[0].text_tgt, "")
+            self.assertFalse(progress.step("translate_done"))
             self.assertEqual(progress.data["artifacts"]["translation_failures"], [{"segno": 1, "error": "request failed"}])
 
-    def test_translation_validation_rejects_missing_required_text_before_tts(self):
-        for text in ("", "翻訳エラー", "ありますありますあります"):
-            with self.subTest(text=text), self.assertRaises(PipelineError):
-                plamo.validate_translated_segments([Segment(0, 0, 1, "Hello", text)])
-        plamo.validate_translated_segments([
+    def test_tts_fallback_replaces_only_unresolved_text_without_changing_source(self):
+        for text in ("", "翻訳エラー", "翻訳未完了", "ありますありますあります"):
+            source = [Segment(0, 0, 1, "Hello", text)]
+            with self.subTest(text=text):
+                prepared, unresolved = plamo.prepare_translated_segments_for_tts(source)
+                self.assertEqual(unresolved, [1])
+                self.assertEqual(prepared, [replace(source[0], text_tgt="翻訳未完了")])
+                self.assertEqual(source[0].text_tgt, text)
+        valid = [
             Segment(0, 0, 1, "Hello", "翻訳エラーについて説明します。"),
             Segment(1, 1, 2, ""),
-        ])
+        ]
+        self.assertEqual(plamo.prepare_translated_segments_for_tts(valid), (valid, []))
 
     def test_long_partial_failure_never_returns_marker_text(self):
         client = mock.Mock()

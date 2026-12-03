@@ -364,7 +364,7 @@ When source audio outlasts the video stream, retiming holds the final valid vide
 
 ### Cache and failure behavior
 
-Translation failures are stored separately from target text and stop the job before TTS or completed publication. Rerunning retries unresolved lines and retains successful translations. Original-voice Irodori references use separately encoded clips of at most ten seconds, concatenated in order within the 120-second total limit.
+Translation failures are stored separately from cached target text. Unresolved segments speak `翻訳未完了` (translation incomplete), and the video is completed. The CLI reports `翻訳未完了あり` with segment numbers and exits successfully if media generation succeeds. Rerunning retries unresolved lines while retaining successful translations; completion manifests record unresolved numbers so these videos are not skipped. Their temporary data is retained even with `KEEP_TEMP=false` to support retry. Required TTS failures still prevent publication. Original-voice Irodori references use separately encoded clips of at most ten seconds, concatenated in order within the 120-second total limit.
 
 Changing final gains reuses generated speech and retimed tracks. Changing `OUTPUT_SIZE` reuses speech and selects a new video render; final filenames continue to distinguish effective synthesis, resolution and gains. The corrected merge/translation completion contracts use new analysis/completion identities, so the first run after this update does not reuse old analysis or completed-output claims. Existing files remain intact.
 

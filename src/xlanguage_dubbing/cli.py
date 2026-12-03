@@ -198,7 +198,7 @@ def _process_single_video(video_path: Path) -> int:
     ensure_dir(work_dir)
     ref_cache = SpeakerReferenceCache(work_dir / "speaker_refs")
     try:
-        process_one_video(video_path, client, ref_cache)
+        translation_failures = process_one_video(video_path, client, ref_cache)
     except Exception as exc:
         print_step(f"エラー: {video_path}\n  {exc}")
         return 2
@@ -207,7 +207,11 @@ def _process_single_video(video_path: Path) -> int:
         force_memory_cleanup()
         print_step("メモリクリーンアップ完了")
 
-    print_step("\n処理完了しました。")
+    if translation_failures:
+        numbers = ", ".join(map(str, translation_failures))
+        print_step(f"\n動画完成（翻訳未完了あり）: 区間 {numbers}")
+    else:
+        print_step("\n処理完了しました。")
     return 0
 
 
@@ -217,13 +221,16 @@ def _process_folder_videos(videos: list[Path]) -> int:
     client = PlamoTranslateClient()
 
     failed: list[Path] = []
+    incomplete: list[tuple[Path, list[int]]] = []
     for idx, v in enumerate(videos, start=1):
         print_step(f"\n[{idx}/{len(videos)}] 処理開始: {v.name}")
         work_dir = _work_dir_for_video(v)
         ensure_dir(work_dir)
         ref_cache = SpeakerReferenceCache(work_dir / "speaker_refs")
         try:
-            process_one_video(v, client, ref_cache)
+            translation_failures = process_one_video(v, client, ref_cache)
+            if translation_failures:
+                incomplete.append((v, translation_failures))
         except Exception as exc:
             print_step(f"エラー: {v}\n  {exc}")
             failed.append(v)
@@ -232,13 +239,19 @@ def _process_folder_videos(videos: list[Path]) -> int:
             force_memory_cleanup()
             print_step(f"[{idx}/{len(videos)}] メモリクリーンアップ完了")
 
+    if incomplete:
+        print_step(f"\n動画完成（翻訳未完了あり）: {len(incomplete)}/{len(videos)}")
+        for video, numbers in incomplete:
+            print_step(f"  - {video}: 区間 {', '.join(map(str, numbers))}")
+
     if failed:
         print_step(f"\n失敗: {len(failed)}/{len(videos)}")
         for f in failed:
             print_step(f"  - {f}")
         return 2
 
-    print_step("\n全て完了しました。")
+    if not incomplete:
+        print_step("\n全て完了しました。")
     return 0
 
 

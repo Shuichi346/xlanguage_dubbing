@@ -53,10 +53,11 @@ class PlamoTranslateError(Exception):
     """翻訳エラー。"""
 
 
-# Legacy markers are recognized only when reading old translation checkpoints.
+# Error markers never count as successful cached translations.
 _TRANSLATION_ERROR_MARKER = "翻訳エラー"
 _REPETITIVE_INPUT_MARKER = "（繰り返し音声）"
 _REPETITIVE_PART_MARKER = "繰り返し音声エラー"
+TRANSLATION_INCOMPLETE_TEXT = "翻訳未完了"
 
 _SERVER = None
 
@@ -258,6 +259,7 @@ def _is_translation_error_placeholder(text: str) -> bool:
         _TRANSLATION_ERROR_MARKER,
         _REPETITIVE_INPUT_MARKER,
         _REPETITIVE_PART_MARKER,
+        TRANSLATION_INCOMPLETE_TEXT,
     )
     # Long legacy translations joined failed subparts with spaces. Match those
     # standalone tokens without rejecting sentences discussing translation errors.
@@ -277,16 +279,18 @@ def _translation_problem(source: str, target: str) -> str:
     return ""
 
 
-def validate_translated_segments(segments: list[Segment]) -> None:
-    """Reject unresolved required lines before reference preparation or TTS."""
-    unresolved = [
-        str(index) for index, seg in enumerate(segments, start=1)
-        if _translation_problem(seg.text_src, seg.text_tgt)
-    ]
-    if unresolved:
-        raise PipelineError(
-            f"翻訳未完了の区間があります: {', '.join(unresolved)}。再実行すると再翻訳します。"
-        )
+def prepare_translated_segments_for_tts(
+    segments: list[Segment],
+) -> tuple[list[Segment], list[int]]:
+    """Replace unresolved speech in memory while preserving retryable checkpoints."""
+    prepared = []
+    unresolved = []
+    for number, seg in enumerate(segments, start=1):
+        if _translation_problem(seg.text_src, seg.text_tgt):
+            unresolved.append(number)
+            seg = replace(seg, text_tgt=TRANSLATION_INCOMPLETE_TEXT)
+        prepared.append(seg)
+    return prepared, unresolved
 
 
 def _is_repetitive_input(text: str) -> bool:
@@ -541,7 +545,9 @@ def translate_segments_resumable(
 
     save_segments_json_atomic(segments, seg_json_path)
     progress.save()
-    validate_translated_segments(segments)
-    progress.set_step("translate_done", True)
+    progress.set_step(
+        "translate_done",
+        not any(_translation_problem(seg.text_src, seg.text_tgt) for seg in segments),
+    )
     progress.save()
     return segments

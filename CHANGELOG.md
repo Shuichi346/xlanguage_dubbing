@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Completed videos with unresolved translations by speaking `翻訳未完了` for those segments and reporting `翻訳未完了あり` with segment numbers at exit, instead of failing the job. Kept failed translations retryable, marked completion manifests with unresolved numbers, and retained their temporary data even with `KEEP_TEMP=false`.
 - Updated the Irodori server pin to `6c487462a97577af9b079c2ff80405987a67b68a`, whose committed lock selects inference `968a3c705dbba68d7d16aa73826e3eea666aa716`, Python 3.13, PyTorch 2.15.0, TorchAudio 2.11.1 and TorchCodec 1.0.0 on macOS without dependency overrides.
 - Updated main TorchCodec to 1.0.0 while retaining PyTorch 2.15.0, TorchAudio 2.11.1 and FFmpeg 9.1.
 - Preserved incompatible Irodori virtual environments before creating the Python 3.13 environment, and retained existing model files, job caches and the previous official-server checkout.

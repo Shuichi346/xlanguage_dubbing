@@ -267,5 +267,52 @@ class RecoverableTtsTests(unittest.TestCase):
             self.assertEqual(pipeline.load_tts_meta(root / "tts_meta.json"), {})
 
 
+class CliTranslationWarningTests(unittest.TestCase):
+    def test_incomplete_translation_finishes_with_warning_and_success_exit(self):
+        for folder_mode in (False, True):
+            with self.subTest(folder_mode=folder_mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                video = root / "source.mp4"
+                with (
+                    mock.patch.object(cli, "_work_dir_for_video", return_value=root / "work"),
+                    mock.patch.object(cli, "SpeakerReferenceCache"),
+                    mock.patch.object(cli, "PlamoTranslateClient"),
+                    mock.patch.object(cli, "force_memory_cleanup"),
+                    mock.patch.object(cli, "process_one_video", return_value=[49, 219]),
+                    mock.patch.object(cli, "print_step") as output,
+                ):
+                    code = (
+                        cli._process_folder_videos([video]) if folder_mode
+                        else cli._process_single_video(video)
+                    )
+                self.assertEqual(code, 0)
+                messages = [str(call.args[0]) for call in output.call_args_list]
+                self.assertIn("翻訳未完了あり", "\n".join(messages))
+                self.assertIn("49, 219", messages[-1])
+                self.assertNotIn("失敗:", "\n".join(messages))
+
+    def test_folder_retains_real_failure_alongside_completed_translation_warning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(cli, "_work_dir_for_video", return_value=root / "work"),
+                mock.patch.object(cli, "SpeakerReferenceCache"),
+                mock.patch.object(cli, "PlamoTranslateClient"),
+                mock.patch.object(cli, "force_memory_cleanup"),
+                mock.patch.object(cli, "process_one_video", side_effect=[
+                    [49, 219], PipelineError("TTS failed"), [],
+                ]),
+                mock.patch.object(cli, "print_step") as output,
+            ):
+                code = cli._process_folder_videos([
+                    root / "warning.mp4", root / "failed.mp4", root / "success.mp4",
+                ])
+            self.assertEqual(code, 2)
+            messages = "\n".join(str(call.args[0]) for call in output.call_args_list)
+            self.assertIn("動画完成（翻訳未完了あり）: 1/3", messages)
+            self.assertIn("49, 219", messages)
+            self.assertIn("失敗: 1/3", messages)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -118,12 +118,16 @@ def completion_path(output: Path) -> Path:
     return output.with_suffix(".complete.json")
 
 
-def completed_output_is_valid(output: Path, video: Path, references: Path) -> bool:
+def completed_output_is_valid(
+    output: Path, video: Path, references: Path, *, require_complete_translation: bool = False,
+) -> bool:
     """Trust only outputs published by this version with unchanged identities."""
     from xlanguage_dubbing.core.progress import video_signature
 
     manifest = load_json_if_exists(completion_path(output))
     if not isinstance(manifest, dict) or manifest.get("schema") != 3 or not output.is_file():
+        return False
+    if require_complete_translation and manifest.get("translation_failures"):
         return False
     if (
         manifest.get("input") != input_namespace(video)
@@ -138,7 +142,9 @@ def completed_output_is_valid(output: Path, video: Path, references: Path) -> bo
     )
 
 
-def publish_completion(output: Path, video: Path, references: Path) -> None:
+def publish_completion(
+    output: Path, video: Path, references: Path, *, translation_failures: list[int] | None = None,
+) -> None:
     """Publish completion only after the media renderer has validated its output."""
     from xlanguage_dubbing.core.progress import video_signature
 
@@ -150,6 +156,7 @@ def publish_completion(output: Path, video: Path, references: Path) -> None:
             "settings": fingerprint(output_settings()),
             "output": video_signature(output),
             "references": reference_identity(references),
-            "references_retained": config.KEEP_TEMP,
+            "references_retained": config.KEEP_TEMP or bool(translation_failures),
+            "translation_failures": translation_failures or [],
         },
     )

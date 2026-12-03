@@ -83,9 +83,9 @@ from xlanguage_dubbing.segments.spacy_split import (
 )
 from xlanguage_dubbing.translation.plamo import (
     PlamoTranslateClient,
+    prepare_translated_segments_for_tts,
     release_translation_model,
     translate_segments_resumable,
-    validate_translated_segments,
 )
 from xlanguage_dubbing.tts.reference import SpeakerReferenceCache
 from xlanguage_dubbing.utils import (
@@ -145,8 +145,8 @@ def process_one_video(
     video_path: Path,
     client: PlamoTranslateClient,
     ref_cache: SpeakerReferenceCache,
-) -> None:
-    """1つの動画を処理する。"""
+) -> list[int]:
+    """Process a video and return any unresolved translation segment numbers."""
     validate_translation_language(OUTPUT_LANG)
     if normalize_lang_code(INPUT_LANG) != "auto":
         validate_translation_language(INPUT_LANG)
@@ -157,9 +157,11 @@ def process_one_video(
     if ENABLE_VOICE_DESIGN:
         validate_voice_design(TTS_ENGINE, OUTPUT_LANG)
     out_path = output_path_for_video(video_path)
-    if completed_output_is_valid(out_path, video_path, ref_cache.cache_dir):
+    if completed_output_is_valid(
+        out_path, video_path, ref_cache.cache_dir, require_complete_translation=True,
+    ):
         print_step(f"スキップ（出力済み）: {out_path}")
-        return
+        return []
 
     work_dir = ref_cache.cache_dir.parent
     ensure_dir(work_dir)
@@ -462,7 +464,12 @@ def process_one_video(
         release_translation_model()
         force_memory_cleanup()
 
-    validate_translated_segments(segments_translated)
+    segments_translated, translation_failures = prepare_translated_segments_for_tts(
+        segments_translated,
+    )
+    if translation_failures:
+        numbers = ", ".join(map(str, translation_failures))
+        print_step(f"翻訳未完了あり: 区間 {numbers}。「翻訳未完了」と読み上げて続行します。")
 
     tts_work_dir = work_dir
     if ENABLE_VOICE_DESIGN:
@@ -639,7 +646,9 @@ def process_one_video(
     progress.save()
 
     # ===== 10. mux =====
-    if completed_output_is_valid(out_path, video_path, ref_cache.cache_dir):
+    if completed_output_is_valid(
+        out_path, video_path, ref_cache.cache_dir, require_complete_translation=True,
+    ):
         print_step(f"=== 完了（mux済み）: {out_path} ===")
     else:
         if video_signature(video_path) != progress.data["video"]:
@@ -655,17 +664,25 @@ def process_one_video(
             original_flac=original_retimed_flac,
             original_volume=background_mix_volume,
         )
-        publish_completion(out_path, video_path, ref_cache.cache_dir)
+        publish_completion(
+            out_path, video_path, ref_cache.cache_dir, translation_failures=translation_failures,
+        )
         progress.set_step("mux_done", True)
         progress.save()
         print_step(f"=== 完了: {out_path} ===")
 
-    if not KEEP_TEMP:
+    if translation_failures:
+        numbers = ", ".join(map(str, translation_failures))
+        print_step(f"動画完成（翻訳未完了あり）: 区間 {numbers}。再実行すると再翻訳します。")
+        if not KEEP_TEMP:
+            print_step("未翻訳区間の再試行用に一時フォルダを保持します。")
+    elif not KEEP_TEMP:
         print_step(f"一時フォルダ削除: {work_dir}")
         shutil.rmtree(work_dir, ignore_errors=True)
 
     force_memory_cleanup()
     print_step("メモリクリーンアップ実行済み")
+    return translation_failures
 
 
 def _should_skip_tts_segment(seg) -> bool:

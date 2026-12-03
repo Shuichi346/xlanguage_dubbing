@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -182,16 +183,37 @@ class PipelineMediaTests(unittest.TestCase):
                 references = SpeakerReferenceCache(work / "speaker_refs", tts_engine="omnivoice")
                 output = output_path_for_video(video)
                 if not separated:
-                    # Even an invalid translator return must not reach TTS or mux.
+                    # Failed translations become spoken notices, with retryable
+                    # completion metadata and retained temporary data.
                     translate.return_value = [replace(translated[0], text_tgt="翻訳エラー"), translated[1]]
-                    with self.assertRaisesRegex(PipelineError, "翻訳未完了"):
-                        pipeline.process_one_video(video, mock.Mock(), references)
-                    generate.assert_not_called()
-                    mux.assert_not_called()
-                    self.assertFalse(output.exists())
-                    self.assertFalse(cache.completion_path(output).exists())
+                    with (
+                        mock.patch.object(pipeline, "KEEP_TEMP", False),
+                        mock.patch.object(config, "KEEP_TEMP", False),
+                    ):
+                        self.assertEqual(pipeline.process_one_video(video, mock.Mock(), references), [1])
+                    self.assertEqual(generate.call_args_list[0].args[0].text_tgt, "翻訳未完了")
+                    self.assertEqual(generate.call_args_list[1].args[0].text_tgt, "こんにちは。")
+                    self.assertEqual(translate.return_value[0].text_tgt, "翻訳エラー")
+                    self.assertTrue(work.exists())
+                    self.assertTrue(ffmpeg.validate_media_file(output, require_video=True, require_audio=True))
+                    self.assertTrue(cache.completed_output_is_valid(output, video, references.cache_dir))
+                    self.assertFalse(cache.completed_output_is_valid(
+                        output, video, references.cache_dir, require_complete_translation=True,
+                    ))
+                    self.assertEqual(json.loads(cache.completion_path(output).read_text())["translation_failures"], [1])
+                    self.assertTrue(json.loads(cache.completion_path(output).read_text())["references_retained"])
+                    # Another failed retry still completes and reuses notice audio.
+                    self.assertEqual(pipeline.process_one_video(video, mock.Mock(), references), [1])
+                    self.assertEqual(translate.call_count, 2)
+                    self.assertEqual(generate.call_count, 2)
+                    generate.reset_mock()
+                    mux.reset_mock()
                     translate.return_value = translated
                 pipeline.process_one_video(video, mock.Mock(), references)
+                self.assertTrue(cache.completed_output_is_valid(
+                    output, video, references.cache_dir, require_complete_translation=True,
+                ))
+                self.assertEqual(json.loads(cache.completion_path(output).read_text())["translation_failures"], [])
                 self.assertTrue(
                     ffmpeg.validate_media_file(output, require_video=True, require_audio=True)
                 )
@@ -212,6 +234,7 @@ class PipelineMediaTests(unittest.TestCase):
                     # Repair two corrupt utterances with changed individual durations
                     # but unchanged total length: old joined video must not be reused.
                     cache.completion_path(output).write_text("{}")
+                    previous_retimes = len(list(work.glob("render/*/retime/*/video_retimed.mp4")))
                     for path in work.glob("render/*/seg_audio/*.flac"):
                         path.write_bytes(b"interrupted audio")
 
@@ -222,7 +245,7 @@ class PipelineMediaTests(unittest.TestCase):
                     generate.side_effect = regenerated
                     pipeline.process_one_video(video, mock.Mock(), references)
                     self.assertEqual(
-                        len(list(work.glob("render/*/retime/*/video_retimed.mp4"))), 2
+                        len(list(work.glob("render/*/retime/*/video_retimed.mp4"))), previous_retimes + 1
                     )
                     self.assertTrue(
                         cache.completed_output_is_valid(output, video, references.cache_dir)
